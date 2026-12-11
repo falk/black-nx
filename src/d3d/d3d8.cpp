@@ -1,5 +1,17 @@
 // Direct3D 8 (XDK 5849) entry points the title calls, implemented on the host renderer.
 // Resource creation, locking and the XG helpers stay recompiled: they only manage memory.
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+#include <cwchar>
+#include <iterator>
+#endif
 #ifdef __SWITCH__
 #include <switch.h>
 #endif
@@ -411,9 +423,23 @@ void CreateBuffers(const PresentParams& p) {
 
 void EnsureBackend(uint32_t w, uint32_t h) {
     if (g_backend) return;
+#ifdef _WIN32
+    app::Renderer renderer = gpu::Renderer(app::Get().renderer);
+    // the threaded backend keeps the size for a renderer swapped in later
+    g_backend = gpu::CreateThreadedBackend(gpu::CreateRenderer(renderer), renderer);
+    if (g_backend->Init(w, h)) return;
+    LOGE("d3d: renderer init failed");
+    wchar_t text[160];
+    swprintf(text, std::size(text),
+             L"%hs could not be started. Make sure your graphics card supports it and its driver is up to date.",
+             app::RendererName(renderer));
+    // no owner window: this runs on the title's thread and the window may already be fullscreen over the box
+    MessageBoxW(nullptr, text, app::kGame.title, MB_ICONERROR | MB_TOPMOST);
+#else
     g_backend = gpu::CreateBackend();
     if (!g_backend->Init(w, h)) LOGE("d3d: renderer init failed");
     if (kRenderThread) g_backend = gpu::CreateThreadedBackend(std::move(g_backend));
+#endif
 }
 
 // the device fields the recompiled getters read: targets, super sampling and depth scale
@@ -695,11 +721,15 @@ HLE_STDCALL(D3DDevice_Swap, 1) {
         g_backend->Present(SurfaceOf(g_buffers[1]));
         // the title records one frame while the GPU draws the one before it: a GPU bound frame rate then paces the
         // game like a frame rate cap, and the frame times the game measures match the frames shown
+#ifdef __SWITCH__
         if (g_backend_presents) gpu::WaitGpuFrame(g_backend_presents - 1);
+#else
+        if (g_backend_presents) g_backend->WaitGpuFrame(g_backend_presents - 1);
+#endif
         g_backend_presents++;
     }
     g_fog = {};
-    app::PaceFrame();
+    app::Pace();
     RotateBuffers();
     g_state.rt = SurfaceOf(Dev(kDevRenderTarget));
     uint32_t n = Dev(kDevSwapCount) + 1;
@@ -716,7 +746,7 @@ HLE_STDCALL(D3DDevice_Clear, 6) {
 
 HLE_STDCALL(D3DDevice_CopyRects, 5) {
     std::lock_guard lock(g_lock);
-    if (g_backend) g_backend->Copy(SurfaceOf(a[0]), SurfaceOf(a[3]), a[2], a[1], a[4]);
+    if (g_backend) g_backend->Copy(SurfaceOf(a[0]), SurfaceOf(a[3]), a[2], a[1], a[4], 1, 1);
     return 0;
 }
 

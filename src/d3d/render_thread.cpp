@@ -59,6 +59,7 @@ struct Cmd {
     uint32_t c = 0;
     uint32_t d = 0;
     float f = 0;
+    float g = 0;
     // data and size: bytes in Batch::bytes
     uint32_t data = 0;
     uint32_t size = 0;
@@ -183,7 +184,12 @@ uint64_t Ns(Clock::time_point t) {
 
 class Threaded final : public Backend {
 public:
+#ifdef _WIN32
+    Threaded(std::unique_ptr<Backend> inner, bool live, app::Renderer renderer)
+        : inner_(std::move(inner)), live_(live), renderer_(renderer), ranges_(StateRanges()), fixed_(FixedRanges()) {
+#else
     explicit Threaded(std::unique_ptr<Backend> inner) : inner_(std::move(inner)), ranges_(StateRanges()), fixed_(FixedRanges()) {
+#endif
         ring_ = mem::AllocSystem(kHeaderRing, 64);
         cur_ = NewBatch();
         std::thread([this] { Run(); }).detach();
@@ -199,8 +205,21 @@ public:
         if (!done_cv_.wait_for(lock, std::chrono::milliseconds(500), [&] { return exited_; })) (void)inner_.release();
     }
 
+#ifdef _WIN32
+    bool Init(uint32_t width, uint32_t height) override {
+        width_ = width;
+        height_ = height;
+        if (inner_->Init(width, height)) return true;
+        if (!live_) return false;
+        LOGE("Renderer: %s could not be started", app::RendererName(renderer_));
+        return StartOther(renderer_);
+    }
+
+    void WaitGpuFrame(uint64_t n) override { inner_->WaitGpuFrame(n); }
+#else
     bool Init(uint32_t width, uint32_t height) override { return inner_->Init(width, height); }
 
+#endif
     void Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) override {
         auto t = Clock::now();
         SendState(s, true);
@@ -251,9 +270,11 @@ public:
 
     // rects and points are taken now; the copy itself, CPU or GPU, runs in order like the console's
     void Copy(const Surface& src, const Surface& dst, uint32_t count, uint32_t src_rects,
-              uint32_t dst_points) override {
+              uint32_t dst_points, float src_kx, float src_ky) override {
         auto t = Clock::now();
         Cmd c{Op::Copy};
+        c.f = src_kx;
+        c.g = src_ky;
         c.a = count;
         c.b = count && src_rects ? Scratch(kernel::HostPtr(src_rects), count * 16) : 0;
         c.c = count && dst_points ? Scratch(kernel::HostPtr(dst_points), count * 8) : 0;
@@ -293,6 +314,14 @@ public:
         // the title records one frame while the one before it draws
         Wait(last_present_, WaitFor::Frame, nullptr);
         last_present_ = id;
+#ifdef _WIN32
+        if (!live_) return;
+        if (inner_->Lost()) {
+            Recover();
+        } else if (Renderer(app::Get().renderer) != renderer_) {
+            SwapRenderer();
+        }
+#endif
     }
 
     void Sync(uint32_t data, uint32_t) override { ReadBack(data, false); }
@@ -317,6 +346,9 @@ public:
     }
 
     void SetGamma(const uint8_t* ramp) override {
+#ifdef _WIN32
+        ramp_.assign(ramp, ramp + 768);
+#endif
         Cmd c{Op::Gamma};
         c.data = Put(ramp, 768);
         cur_->cmds.push_back(c);
@@ -397,6 +429,72 @@ private:
 #endif
     }
 
+#ifdef _WIN32
+    // on the title's thread with the render thread idle: the title's own calls to inner_ (DeliverLate, WaitGpuFrame)
+    // are on this thread too
+    void SwapRenderer() {
+        app::Renderer want = Renderer(app::Get().renderer);
+        app::Renderer was = renderer_;
+        Wait(Submit(), WaitFor::Flush, nullptr);
+        LOGR("Renderer: %s to %s", app::RendererName(was), app::RendererName(want));
+        inner_.reset();
+        inner_ = CreateRenderer(want);
+        if (!inner_->Init(width_, height_)) {
+            LOGE("Renderer: %s could not be started, back to %s", app::RendererName(want), app::RendererName(was));
+            inner_.reset();
+            inner_ = CreateRenderer(was);
+            if (!inner_->Init(width_, height_)) {
+                LOGE("Renderer: %s could not be started again", app::RendererName(was));
+            }
+            want = was;
+            app::Get().renderer = was;
+            app::Save();
+        }
+        renderer_ = want;
+        Restarted();
+    }
+
+    // the other renderer, when it starts; the settings keep it
+    bool StartOther(app::Renderer skip) {
+        for (app::Renderer r : {app::Renderer::D3D12, app::Renderer::D3D11}) {
+            if (r == skip) continue;
+            inner_.reset();
+            inner_ = CreateRenderer(r);
+            if (!inner_->Init(width_, height_)) {
+                LOGE("Renderer: %s could not be started", app::RendererName(r));
+                continue;
+            }
+            LOGR("Renderer: %s in place of %s", app::RendererName(r), app::RendererName(skip));
+            renderer_ = r;
+            app::Get().renderer = r;
+            app::Save();
+            return true;
+        }
+        return false;
+    }
+
+    // the same renderer again only when the other one does not start
+    void Recover() {
+        app::Renderer lost = renderer_;
+        LOGE("Renderer: %s lost the GPU", app::RendererName(lost));
+        Wait(Submit(), WaitFor::Flush, nullptr);
+        if (!StartOther(lost)) {
+            inner_.reset();
+            inner_ = CreateRenderer(lost);
+            if (!inner_->Init(width_, height_)) {
+                LOGE("Renderer: %s could not be started again", app::RendererName(lost));
+            }
+        }
+        Restarted();
+    }
+
+    // the new renderer starts without the old one's targets: nothing it holds is newer than guest memory
+    void Restarted() {
+        if (!ramp_.empty()) inner_->SetGamma(ramp_.data());
+        written_.clear();
+    }
+
+#endif
     Batch* NewBatch() {
         Batch* b;
         {
@@ -665,7 +763,7 @@ private:
             }
             case Op::Draw: inner_->Draw(state_, c.a, c.b, c.c, c.d ? data : nullptr); break;
             case Op::Clear: inner_->Clear(state_, c.a, c.size ? data : nullptr, c.b, c.c, c.f, c.d); break;
-            case Op::Copy: inner_->Copy(c.s1, c.s2, c.a, c.b, c.c); break;
+            case Op::Copy: inner_->Copy(c.s1, c.s2, c.a, c.b, c.c, c.f, c.g); break;
             case Op::Present:
                 inner_->Present(c.s1);
                 presents_run_++;
@@ -680,6 +778,13 @@ private:
     }
 
     std::unique_ptr<Backend> inner_;
+#ifdef _WIN32
+    bool live_;
+    app::Renderer renderer_;
+    uint32_t width_ = 0;
+    uint32_t height_ = 0;
+    std::vector<uint8_t> ramp_;
+#endif
     std::vector<Range> ranges_;
     std::vector<Range> fixed_;
 
@@ -738,8 +843,20 @@ private:
 
 }  // namespace
 
+#ifdef _WIN32
+std::unique_ptr<Backend> CreateThreadedBackend(std::unique_ptr<Backend> inner) {
+    return std::make_unique<Threaded>(std::move(inner), false, app::Renderer::D3D12);
+}
+
+std::unique_ptr<Backend> CreateThreadedBackend(std::unique_ptr<Backend> inner, app::Renderer renderer) {
+    return std::make_unique<Threaded>(std::move(inner), true, renderer);
+}
+
+#else
 std::unique_ptr<Backend> CreateThreadedBackend(std::unique_ptr<Backend> inner) {
     return std::make_unique<Threaded>(std::move(inner));
 }
+
+#endif
 
 }  // namespace gpu

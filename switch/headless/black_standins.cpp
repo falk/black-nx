@@ -24,13 +24,14 @@ namespace app {
 bool MenuOpen() { return false; }
 bool Capturing() { return false; }
 void ToggleMenu() {}
+void ToggleTextureReplacement() {}
 void DrawUi(double) {}
 // The Xbox shows a swap at a vertical blank and holds the title in its next Swap until the one before is on screen;
 // Black presents at interval 0x80000002 (two or immediate): a flip every second vertical blank, at the first one when
 // the frame is late. Headless there is no display, so the game thread waits here on the vertical blank count
 // (D3D_Device + VBlankCount, kept by the vertical blank thread) as it would in Swap, and threads below its priority
 // run meanwhile. The playable renderer uses swapchain pacing.
-void PaceFrame() {
+void Pace() {
 #ifdef BLACK_DEKO3D
     return; // the swapchain controls presentation cadence
 #else
@@ -89,12 +90,22 @@ void WaitGpuFrame(uint64_t) {}
 }  // namespace gpu
 #endif
 
+namespace input { bool TakeGyro(float&, float&); }
+namespace gyro {
+Turn Take(const Settings&) {
+    Turn turn;
+    input::TakeGyro(turn.yaw, turn.pitch);
+    return turn;
+}
+}  // namespace gyro
+
 namespace input {
 void StartMouse(void*) {}
 void OnRawInput(void*) {}
 void ReleaseCursor() {}
 void Keyboard(Pad&) {}
-bool TakeMouse(float&, float&) { return false; }
+bool TexturesKey(int) { return false; }
+bool TakeMouse(float&, float&, bool) { return false; }
 bool TakeGyro(float&, float&) { return false; }
 void Bind(size_t, int, int) {}
 void Unbind(size_t) {}
