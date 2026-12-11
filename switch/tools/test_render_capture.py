@@ -51,6 +51,7 @@ text = '''#include <algorithm>
 #include "gpu/state.h"
 #include "gpu/shaders.h"
 #include "gpu/texture.h"
+#include "gpu/backend.h"
 #ifdef __aarch64__
 #define __SWITCH__
 #include <arm_neon.h>
@@ -136,7 +137,8 @@ struct DekoBackend {
     void DynamicResolution(double);
 };
 """ + function('void DekoBackend::DynamicResolution(') + '\n'
-text += '\n'.join(function(s) for s in ['void CopyRows(', 'uint32_t Simple(', 'bool IsGlowComposite(', 'void AlignGlow('])
+text += '\n'.join(function(s) for s in ['void CopyRows(', 'uint32_t Simple(', 'bool IsGlowComposite(', 'void AlignGlow(',
+                                        'bool CanAliasTarget(', 'constexpr uint32_t ClearColorMask('])
 text += (repo / 'tests/render_capture_test.inc').read_text()
 path = a.output / 'capture.cpp'
 path.write_text(text)

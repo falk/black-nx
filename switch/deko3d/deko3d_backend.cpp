@@ -1518,6 +1518,11 @@ const Img* DekoBackend::BindGuestTexture(const State& s, int i, const TextureDes
     return &tx.img;
 }
 
+// P8 stores palette indices even when its address and dimensions match an old target.
+bool CanAliasTarget(const TextureDesc& d) {
+    return d.format != 0x0B && !d.cube && d.depth == 1;
+}
+
 void DekoBackend::BindTexture(const State& s, int i, Stage& st) {
     TexInfo& info = st.info[i];
     info = {};
@@ -1545,7 +1550,7 @@ void DekoBackend::BindTexture(const State& s, int i, Stage& st) {
     info.rect = d.linear;
     // rendered by the GPU: sample the target itself; DXT data loaded over a target's memory is not it
     auto tit = targets_.end();
-    if (!fi.compressed && !d.cube && d.depth == 1)
+    if (!fi.compressed && CanAliasTarget(d))
         tit = targets_.find(SizedTargetKey(d.data, fi.depth, d.width, d.height));
     if (tit != targets_.end()) {
         Target& t = tit->second;
@@ -1997,7 +2002,7 @@ void DekoBackend::DrawGeometry(const Assembled& a) {
 // as D3D12Backend::DepthCopy does, rather than drawing into a separate colour image.
 bool DekoBackend::DepthCopy(const State& s) {
     TextureDesc d;
-    if (!s.rt.header || !s.textures[0] || !Describe(s.textures[0], d) || Format(d.format).depth || d.cube || d.depth != 1)
+    if (!s.rt.header || !s.textures[0] || !Describe(s.textures[0], d) || !CanAliasTarget(d) || Format(d.format).depth)
         return false;
     uint32_t w, h;
     SurfaceSize(s.rt, w, h);
@@ -2191,10 +2196,16 @@ void DekoBackend::DeliverReports() {
 
 // --- clear, copy ---
 
+// XDK clear bits 4..7 and deko3d mask bits 0..3 both run from red to alpha.
+constexpr uint32_t ClearColorMask(uint32_t flags) {
+    return (flags & kClearTarget) >> 4;
+}
+
 void DekoBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, uint32_t flags, uint32_t color, float z,
                         uint32_t stencil) {
     if (flags & kClearOcclusion) return;  // ambient occlusion: the console picture has none
-    Target* rt = (flags & kClearTarget) ? EnsureTarget(s.rt, false) : nullptr;
+    const uint32_t mask = ClearColorMask(flags);
+    Target* rt = mask ? EnsureTarget(s.rt, false) : nullptr;
     Target* ds = (flags & (kClearZ | kClearStencil)) ? EnsureTarget(s.zs, true) : nullptr;
     if (rt && ds && (rt->gw != ds->gw || rt->gh != ds->gh)) ds = nullptr;
     if (!rt && !ds) return;
@@ -2225,7 +2236,7 @@ void DekoBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, ui
     Color(color, col);
     for (const DkScissor& sc : rs) {
         dkCmdBufSetScissors(cmd_, 0, &sc, 1);
-        if (rt) dkCmdBufClearColor(cmd_, 0, DkColorMask_RGBA, col);
+        if (rt) dkCmdBufClearColor(cmd_, 0, mask, col);
         if (ds) dkCmdBufClearDepthStencil(cmd_, (flags & kClearZ) != 0, std::clamp(z, 0.0f, 1.0f),
                                           (flags & kClearStencil) ? 0xFF : 0, uint8_t(stencil));
     }

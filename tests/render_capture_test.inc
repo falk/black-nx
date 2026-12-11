@@ -1,5 +1,18 @@
 // Included after the capture methods extracted from render_thread.cpp.
 int main() {
+    for (unsigned flags = 0; flags < 256; ++flags)
+        if (ClearColorMask(flags) != flags / 16) std::abort();
+    TextureDesc tex{};
+    tex.format = 0x0B;
+    if (CanAliasTarget(tex)) std::abort();
+    tex.format = 0x06;
+    if (!CanAliasTarget(tex)) std::abort();
+    tex.cube = true;
+    if (CanAliasTarget(tex)) std::abort();
+    tex.cube = false;
+    tex.depth = 2;
+    if (CanAliasTarget(tex)) std::abort();
+    std::puts("PASS clear channel masks and P8, 2D, cube and volume target eligibility");
     {
         using namespace immediate;
         constexpr uint32_t vertex[] = {0x4194c, 0xff804000, 0x818c8, 0x3f800000, 0, 0x101a00,
