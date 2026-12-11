@@ -42,6 +42,7 @@
 #include "shader_cache.h"
 #include "draw_cache.h"
 #include "constant_runs.h"
+#include "texture_upload.h"
 
 namespace gpu {
 
@@ -583,7 +584,7 @@ private:
     uint32_t SamplerSlot(const DkSampler& sm);
     void ImageView(const Img& img, DkImageView& v);
     void UploadPixels(Img& img, uint32_t level, uint32_t face, const uint8_t* px, uint32_t pitch, uint32_t w,
-                      uint32_t h, uint32_t depth, uint32_t row_bytes, uint32_t rows);
+                      uint32_t h, uint32_t depth, uint32_t row_bytes, uint32_t rows, const uint32_t* palette = nullptr);
 
     // targets
     Target* FindTarget(const Surface& s, bool depth);
@@ -1231,11 +1232,13 @@ uint32_t DekoBackend::SamplerSlot(const DkSampler& sm) {
 
 // rows of px (pitch bytes apart, row_bytes each, rows per slice) into level and face of img through the ring
 void DekoBackend::UploadPixels(Img& img, uint32_t level, uint32_t face, const uint8_t* px, uint32_t pitch, uint32_t w,
-                               uint32_t h, uint32_t depth, uint32_t row_bytes, uint32_t rows) {
+                               uint32_t h, uint32_t depth, uint32_t row_bytes, uint32_t rows,
+                               const uint32_t* palette) {
     uint32_t bytes = row_bytes * rows * depth;
     Span sp = Upload(bytes, 256);
     if (!sp.cpu) return;
-    CopyRows(sp.cpu, row_bytes, px, pitch, row_bytes, size_t(rows) * depth);
+    if (palette) dk::ExpandP8(sp.cpu, px, palette, w, h);
+    else CopyRows(sp.cpu, row_bytes, px, pitch, row_bytes, size_t(rows) * depth);
     Hazard(img, Access::CopyWrite);
     DkImageView v;
     dkImageViewDefaults(&v, &img.image);
@@ -1497,13 +1500,18 @@ const Img* DekoBackend::BindGuestTexture(const State& s, int i, const TextureDes
             std::vector<uint8_t> px;
             for (uint32_t f = 0; f < (d.cube ? 6u : 1u); f++)
                 for (uint32_t l = 0; l < tx.levels; l++) {
-                    uint32_t pitch;
-                    DecodeLevel(d, l, f, p, pal_va ? colours : nullptr, px, pitch);
                     uint32_t lw = std::max(1u, tx.img.w >> l), lh = std::max(1u, tx.img.h >> l);
                     uint32_t ld = d.depth > 1 ? std::max(1u, d.depth >> l) : 1;
                     uint32_t rows = fi.compressed ? (lh + 3) / 4 : lh;
                     uint32_t row_bytes = fi.compressed ? (lw + 3) / 4 * (fi.host == Host::BC1 ? 8 : 16)
                                                        : lw * (fi.host == Host::R16Unorm ? 2 : 4);
+                    const auto src = dk::DirectLevel(d, fi, p, pal_va ? colours : nullptr, l, f, lw, lh, row_bytes);
+                    if (src.pixels) {
+                        UploadPixels(tx.img, l, f, src.pixels, src.pitch, lw, lh, ld, row_bytes, rows, src.palette);
+                        continue;
+                    }
+                    uint32_t pitch;
+                    DecodeLevel(d, l, f, p, pal_va ? colours : nullptr, px, pitch);
                     if (!pitch || px.size() < size_t(pitch) * rows * ld) {
                         census_.decode_fail++;
                         LOG_FIRST(8, "deko3d: texture %08X format %02X %ux%u level %u not decoded", d.data, d.format, d.width, d.height, l);
