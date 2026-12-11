@@ -237,14 +237,16 @@ uint32_t NewSurface(uint32_t w, uint32_t h, uint32_t fmt, uint32_t bpp) {
 
 void SyncDeferred() {
     // deferred states live in the title's memory, the inline SetRenderState and SetTextureStageState write them
-    std::memcpy(g_state.rs.data() + gpu::kRsDeferredFirst, HostPtr(kRenderState + gpu::kRsDeferredFirst * 4),
-                (gpu::kRsComplexFirst - gpu::kRsDeferredFirst) * sizeof(uint32_t));
-    DirtyRs(g_state.rs.data() + gpu::kRsDeferredFirst, (gpu::kRsComplexFirst - gpu::kRsDeferredFirst) * sizeof(uint32_t));
-    for (int s = 0; s < 4; s++) {
-        uint32_t stage = kTextureState + s * kStageStates * 4;
-        std::memcpy(g_state.tss[s].data(), HostPtr(stage), gpu::kTssBumpEnvMat00 * sizeof(uint32_t));
-        DirtyRs(g_state.tss[s].data(), gpu::kTssBumpEnvMat00 * sizeof(uint32_t));
-    }
+    auto sync = [](uint32_t* dst, uint32_t addr, size_t bytes) {
+        const void* src = HostPtr(addr);
+        if (std::memcmp(dst, src, bytes) == 0) return;
+        std::memcpy(dst, src, bytes);
+        DirtyRs(dst, bytes);
+    };
+    sync(g_state.rs.data() + gpu::kRsDeferredFirst, kRenderState + gpu::kRsDeferredFirst * 4,
+         (gpu::kRsComplexFirst - gpu::kRsDeferredFirst) * sizeof(uint32_t));
+    for (int s = 0; s < 4; s++)
+        sync(g_state.tss[s].data(), kTextureState + s * kStageStates * 4, gpu::kTssBumpEnvMat00 * sizeof(uint32_t));
 }
 
 // The game fogs its world with linear table fog (0x16FAB0), its vertex programs give the distance as
@@ -318,8 +320,10 @@ void UpdateViewportConstants() {
 }
 
 void SetComplex(uint32_t rs, uint32_t v) {
-    g_state.rs[rs] = v;
-    DirtyRs(&g_state.rs[rs], 4);
+    if (g_state.rs[rs] != v) {
+        g_state.rs[rs] = v;
+        DirtyRs(&g_state.rs[rs], 4);
+    }
     W32(kRenderState + rs * 4, v);
 }
 
@@ -835,6 +839,7 @@ COMPLEX_STATE(DoNotCullUncompressed, gpu::kRsDoNotCullUncompressed)
 
 // one texture stage state: the state and the capture's mask
 inline void SetTss(uint32_t stage, uint32_t type, uint32_t v) {
+    if (g_state.tss[stage][type] == v) return;
     g_state.tss[stage][type] = v;
     DirtyRs(&g_state.tss[stage][type], 4);
 }
@@ -1379,6 +1384,15 @@ void EndPrimitive() {
     g_state.vs_handle = handle;
 }
 
+inline void RecordAttribute(uint32_t slot, bool last) {
+    if (!g_im_prim) return;
+    if (!(g_im_mask & (1u << slot))) {
+        g_im_mask |= 1u << slot;
+        if (g_im_count) WidenPacked(slot);
+    }
+    if (slot == 0 && last) PackVertex();
+}
+
 // one value of a method: begin/end opens or draws the primitive, vertex data fills a slot
 void ApplyImmediateMethod(uint32_t m, uint32_t v) {
     float f;
@@ -1415,15 +1429,40 @@ void ApplyImmediateMethod(uint32_t m, uint32_t v) {
     } else {
         return;
     }
-    if (!g_im_prim) return;
-    uint32_t s = uint32_t(a - g_im_attr) / 4;
-    if (!(g_im_mask >> s & 1)) {
-        g_im_mask |= 1u << s;
-        if (g_im_count) WidenPacked(s);
-    }
-    // slot 0, the position, completes a vertex
-    if (a == g_im_attr && last) PackVertex();
+    RecordAttribute(uint32_t(a - g_im_attr) / 4, last);
 }
+
+#ifdef __SWITCH__
+// sub_0016C9B0 emits colour, UV and position. Only complete vertices use this layout.
+uint32_t PackQuadRun(uint32_t p, uint32_t end) {
+    constexpr uint32_t mask = (1u << 3) | (1u << 9) | 1u;
+    constexpr uint32_t stride = 10 * sizeof(uint32_t);
+    if (g_im_prim != 8 || (g_im_mask && g_im_mask != mask) || g_im_check) return p;
+    uint32_t next = p;
+    while (end - next >= stride && R32(next) == 0x4194c && R32(next + 8) == 0x818c8 &&
+           R32(next + 20) == 0x101a00) next += stride;
+    if (next == p) return p;
+
+    const uint32_t count = (next - p) / stride;
+    const size_t at = g_im_packed.size();
+    g_im_packed.resize(at + size_t(count) * 12);
+    float* dst = g_im_packed.data() + at;
+    for (; p != next; p += stride, dst += 12) {
+        std::memcpy(dst, HostPtr(p + 24), 16);
+        const uint32_t colour = R32(p + 4);
+        for (int c = 0; c < 4; ++c) dst[4 + c] = (colour >> (c * 8) & 255) / 255.0f;
+        std::memcpy(dst + 8, HostPtr(p + 12), 8);
+        dst[10] = 0;
+        dst[11] = 1;
+    }
+    std::memcpy(g_im_attr, dst - 12, 16);
+    std::memcpy(g_im_attr + 3 * 4, dst - 8, 16);
+    std::memcpy(g_im_attr + 9 * 4, dst - 4, 16);
+    g_im_count += count;
+    g_im_mask = mask;
+    return next;
+}
+#endif
 
 // reads the commands pushed since the last call: vertex data between a begin and an end is drawn, the rest is skipped
 void Walk(uint32_t end) {
@@ -1431,10 +1470,38 @@ void Walk(uint32_t end) {
     for (uint32_t p = g_walk; p + 4 <= end;) {
         // count in bits 18 to 28, bit 30 keeps the method for every value
         uint32_t head = R32(p);
+#ifdef __SWITCH__
+        if (head == 0x4194c) {
+            uint32_t next = PackQuadRun(p, end);
+            if (next != p) {
+                p = next;
+                continue;
+            }
+        }
+#endif
         uint32_t method = head & 0x1FFC;
         uint32_t n = (head >> 18) & 0x7FF;
         p += 4;
         if ((head & 0xA0030003) || n * 4 > end - p) break;  // anything but a method header
+        constexpr uint32_t slotBits2F = (kImSlots - 1) * 8;
+        constexpr uint32_t slotBits4F = (kImSlots - 1) * 16;
+        if ((head & ~slotBits2F) == ((2u << 18) | kMVertexData2F)) {
+            const uint32_t slot = (method - kMVertexData2F) / 8;
+            float* attr = g_im_attr + slot * 4;
+            std::memcpy(attr, HostPtr(p), 8);
+            attr[2] = 0;
+            attr[3] = 1;
+            RecordAttribute(slot, true);
+            p += 8;
+            continue;
+        }
+        if ((head & ~slotBits4F) == ((4u << 18) | kMVertexData4F)) {
+            const uint32_t slot = (method - kMVertexData4F) / 16;
+            std::memcpy(g_im_attr + slot * 4, HostPtr(p), 16);
+            RecordAttribute(slot, true);
+            p += 16;
+            continue;
+        }
         for (uint32_t i = 0; i < n; i++, p += 4) {
             uint32_t m = head & 0x40000000 ? method : method + i * 4;
             ApplyImmediateMethod(m, R32(p));

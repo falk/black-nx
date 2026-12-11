@@ -92,6 +92,11 @@ static void DecodeTinyW(uint32_t bits, float* scaled, float* out) {
     std::memcpy(out, &ob, 4);
 }
 
+static inline f4 ExpandPosition(f4 q, float divisor, float scale, f4 offset) {
+    const f4 unit = divisor == 65536.0f ? q * Splat(1.0f / 65536.0f) : q / Splat(divisor);
+    return unit * Splat(scale) + offset;
+}
+
 static void DecodePosition(X86Context& __restrict ctx, uint8_t* base) {
     const uint32_t frame = (ctx.esp - 4) & ~15u;  // after push ebp and the alignment
     const uint32_t s = frame - 0x20;              // esp after sub esp, 0x1C and push esi
@@ -120,7 +125,7 @@ static void DecodePosition(X86Context& __restrict ctx, uint8_t* base) {
     const float s84 = F32(base, 0x295D84), s80 = F32(base, 0x295D80), s8c = F32(base, 0x295D8C);
 
     f4 scaled = offset3 * Splat(s84);
-    f4 out = (s80 == 65536.0f ? quant3 * Splat(1.0f / 65536.0f) : quant3 / Splat(s80)) * Splat(s8c) + scaled;
+    f4 out = ExpandPosition(quant3, s80, s8c, scaled);
 #ifndef __aarch64__
     const uint32_t wbits = Ld32(fp + 0x1C);
     if ((wbits & 0x7F800000u) == 0 && s80 == 65536.0f && s84 == 500.0f && s8c == 1000.0f) {
@@ -533,34 +538,36 @@ static __attribute__((flatten)) void MeshRay(X86Context& __restrict ctx, uint8_t
     StF(base + s + 0x18, ctx.xmm[0].f[0]);
     if (ctx.esi < ctx.eax) {
         do {
-            ctx.eax = X86_MEM32(s + 0x14);
+            // Only the last decode leaves live scratch and registers. Its scale,
+            // mesh offset and fourth lane are shared by all three corners.
+            const bool second = X86_MEM32(s + 0x14) != 0;
             ctx.ecx = ctx.edi;
-            if (!ctx.eax) {
-                ctx.edx = X86_MEM8(ctx.esi);
-                ctx.eax = s + 0x40;
-                Push(ctx, base, 0xD1D76);
-                DecodePosition(ctx, base);
-                PutXmm(ctx.xmm[0], Load4(base, ctx.eax));
-                ctx.edx = X86_MEM8(ctx.esi + 1);
-                ctx.eax = s + 0xD0;
-                ctx.ecx = ctx.edi;
-                Store4(base, s + 0x50, GetXmm(ctx.xmm[0]));
-                Push(ctx, base, 0xD1D90);
-                DecodePosition(ctx, base);
-                PutXmm(ctx.xmm[0], Load4(base, ctx.eax));
-                ctx.edx = X86_MEM8(ctx.esi + 2);
-                Store4(base, s + 0x60, GetXmm(ctx.xmm[0]));
-                ctx.eax = s + 0xC0;
-                ctx.ecx = ctx.edi;
-            } else {
-                PutXmm(ctx.xmm[0], Load4(base, s + 0x70));
-                ctx.edx = X86_MEM8(ctx.esi + 3);
-                Store4(base, s + 0x50, GetXmm(ctx.xmm[0]));
-                ctx.eax = s + 0xB0;
-            }
+            ctx.edx = X86_MEM8(ctx.esi + (second ? 3 : 2));
+            ctx.eax = s + (second ? 0xB0 : 0xC0);
             Push(ctx, base, 0xD1DC1);
             DecodePosition(ctx, base);
-            PutXmm(ctx.xmm[0], Load4(base, ctx.eax));
+            const f4 last = GetXmm(ctx.xmm[3]);
+            if (second) {
+                Store4(base, s + 0x50, Load4(base, s + 0x70));
+            } else {
+                const uint32_t vertices = X86_MEM32(mesh + 4);
+                f4 offset = GetXmm(ctx.xmm[1]);
+                offset[3] = 0;
+                auto corner = [&](uint32_t index) {
+                    const uint32_t v = vertices + index * 6;
+                    const f4 q = {float(X86_MEM16(v)), float(X86_MEM16(v + 2)), float(X86_MEM16(v + 4)), 0};
+                    f4 pos = ExpandPosition(q, ctx.xmm[2].f[0], ctx.xmm[0].f[0], offset);
+                    pos[3] = last[3];
+                    return pos;
+                };
+                const f4 a = corner(X86_MEM8(ctx.esi));
+                const f4 b = corner(X86_MEM8(ctx.esi + 1));
+                Store4(base, s + 0x40, a);
+                Store4(base, s + 0x50, a);
+                Store4(base, s + 0xD0, b);
+                Store4(base, s + 0x60, b);
+            }
+            PutXmm(ctx.xmm[0], last);
             ctx.ecx = s + 0x20;
             Push(ctx, base, ctx.ecx);
             ctx.edx = s + 0x38;
@@ -677,6 +684,22 @@ static __attribute__((flatten)) void MeshRay(X86Context& __restrict ctx, uint8_t
 
 } // namespace
 X86_FUNC(sub_000D1D10) { MeshRay(ctx, base); }
+
+// Draw-list state flush. Leave queued changes and unusual stack aliases to the guest.
+X86_EXTERN_FUNC(__imp__sub_00029EF0);
+X86_FUNC(sub_00029EF0) {
+    constexpr uint32_t empty[4] = {};
+    if (ctx.esp < 0x56EF40 + 20 || X86_MEM32(0x56EF20) ||
+        std::memcmp(base + 0x56ED00, empty, sizeof(empty)) ||
+        std::memcmp(base + 0x56EF30, base + 0x2B29B8, 16)) {
+        __imp__sub_00029EF0(ctx, base);
+        return;
+    }
+    const uint32_t saved[] = {ctx.edi, ctx.esi, ctx.ebp, ctx.ebx, ctx.ecx};
+    std::memcpy(base + ctx.esp - sizeof(saved), saved, sizeof(saved));
+    ctx.eax = X86_MEM32(0x56EF3C);
+    ctx.esp += 4;
+}
 
 #ifndef BLACK_VERIFY_HOT
 

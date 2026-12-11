@@ -1,5 +1,42 @@
 // Included after the capture methods extracted from render_thread.cpp.
 int main() {
+    {
+        using namespace immediate;
+        constexpr uint32_t vertex[] = {0x4194c, 0xff804000, 0x818c8, 0x3f800000, 0, 0x101a00,
+                                       0, 0x3f800000, 0, 0x3f800000};
+        constexpr float expected[] = {0, 1, 0, 1, 0, 64 / 255.f, 128 / 255.f, 1, 1, 0, 0, 1};
+        for (unsigned i = 0; i < 4; ++i) std::memcpy(HostPtr(i * 40), vertex, sizeof(vertex));
+        for (unsigned end = 0; end <= 160; end += 4) {
+            g_im_packed.clear();
+            g_im_mask = g_im_count = 0;
+            if (PackQuadRun(0, end) != end / 40 * 40 || g_im_count != end / 40 ||
+                g_im_packed.size() != g_im_count * 12) std::abort();
+            for (unsigned i = 0; i < g_im_count; ++i)
+                if (std::memcmp(g_im_packed.data() + i * 12, expected, sizeof(expected))) std::abort();
+        }
+        if (g_im_mask != 0x209 || std::memcmp(g_im_attr, expected, 16) ||
+            std::memcmp(g_im_attr + 12, expected + 4, 16) || std::memcmp(g_im_attr + 36, expected + 8, 16))
+            std::abort();
+        W32(8, 0x400818c8);
+        if (PackQuadRun(0, 160) || g_im_count != 4) std::abort();
+        std::puts("PASS quad runs, truncated packets, final attributes and nonincrementing fallback");
+    }
+    DekoBackend resolution;
+    for (unsigned frame = 0; frame < 11; ++frame) resolution.DynamicResolution(12);
+    resolution.DynamicResolution(20);
+    resolution.DynamicResolution(12);
+    for (unsigned frame = 0; frame < 3; ++frame) resolution.DynamicResolution(18);
+    if (resolution.dyn_ != 1) std::abort();
+    resolution.DynamicResolution(18);
+    if (resolution.dyn_ != 0.875f) std::abort();
+    for (unsigned frame = 0; frame < 60; ++frame) resolution.DynamicResolution(24);
+    if (resolution.dyn_ != .75f) std::abort();
+    for (unsigned frame = 0; frame < 90; ++frame) resolution.DynamicResolution(10);
+    if (resolution.dyn_ != 1) std::abort();
+    resolution.dyn_target_ = 0;
+    for (unsigned frame = 0; frame < 60; ++frame) resolution.DynamicResolution(30);
+    if (resolution.dyn_ != 1) std::abort();
+    std::puts("PASS GPU burst response, recovery, bounds and fixed resolution");
     State glow_state{};
     PixelKey glow_key{};
     TextureDesc glow_texture{};
@@ -81,6 +118,54 @@ int main() {
     auto fixed = FixedRanges();
     ranges.insert(ranges.end(), fixed.begin(), fixed.end());
     std::mt19937 rng(616703);
+    {
+        Capture masked, reference;
+        State source{};
+        auto* now = reinterpret_cast<uint8_t*>(&source);
+        const Range r{At(source, &source.vsc), 48 * 64};
+        for (unsigned i = 0; i < 5000; ++i) {
+            uint64_t bits = i == 0 ? ~0ull : 0;
+            for (unsigned j = 0; j < i % 53; ++j) {
+                unsigned pos = rng() % r.len;
+                now[r.off + pos] ^= 1;
+                bits |= 1ull << (pos / 64);
+            }
+            masked.batch.bytes.clear();
+            reference.batch.bytes.clear();
+            masked.SendMasked(now, r, bits, 48);
+            reference.SendRange(now, r);
+            if (bits || masked.batch.bytes != reference.batch.bytes) std::abort();
+        }
+        masked.check_ = true;
+        now[r.off] ^= 1;
+        now[r.off + 64] ^= 1;
+        uint64_t clean = 0;
+        masked.SendMasked(now, r, clean, 48);
+        if (masked.check_bad_ != 2 || masked.check_scans_ != 1) std::abort();
+#ifdef CAPTURE_BENCH
+        masked.check_ = false;
+        for (uint64_t pattern : {0ull, 0x800000000003ull, 0xffffffffffffull}) {
+            auto start = std::chrono::steady_clock::now();
+            for (unsigned i = 0; i < 500000; ++i) {
+                masked.batch.bytes.clear();
+                uint64_t bits = pattern;
+                masked.SendMasked(now, r, bits, 48);
+            }
+            std::printf("BENCH mask %llx %.2f ns/call (host only)\n", (unsigned long long)pattern,
+                std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count() / 500000);
+        }
+#endif
+    }
+    for (unsigned width : {1u, 32u, 129u, 640u}) {
+        for (unsigned dp : {width, width + 15}) for (unsigned sp : {width, width + 13}) {
+            std::vector<uint8_t> src(sp * 33), dst(dp * 33, 99), expected = dst;
+            for (auto& x : src) x = uint8_t(rng());
+            for (unsigned y = 0; y < 33; ++y) std::memcpy(expected.data()+y*dp, src.data()+y*sp, width);
+            CopyRows(dst.data(), dp, src.data(), sp, width, 33);
+            if (dst != expected) std::abort();
+        }
+    }
+    std::puts("PASS masked vs full state capture, missed writes and packed/padded transfers");
     std::vector<uint8_t> payload(2048);
     for (unsigned t = 0; t < 12000; ++t) {
         for (unsigned j = 0; j < t % 23; ++j) {
@@ -106,9 +191,20 @@ int main() {
         const size_t n = t % payload.size();
         const uint32_t at = c.Put(payload.data(), n);
         if ((at & 3) || std::memcmp(c.batch.bytes.data() + at, payload.data(), n)) std::abort();
+        const uint32_t next = c.Put(payload.data(), 16);
+        if (next != ((at + n + 3) & ~size_t(3)) || c.batch.bytes.size() != next + 16 ||
+            std::memcmp(c.batch.bytes.data() + next, payload.data(), 16) ||
+            std::memcmp(c.batch.bytes.data() + at, payload.data(), n)) std::abort();
     }
     for (auto& v : guest) v = uint8_t(rng());
     SyncDeferred();
+    d3d::g_rs_dirty = 0;
+    SyncDeferred();
+    if (d3d::g_rs_dirty) std::abort();
+    guest[kTextureState + 2 * kStageStates * 4] ^= 1;
+    SyncDeferred();
+    if (!d3d::g_rs_dirty) std::abort();
+    d3d::g_rs_dirty = ~0ull;
     for (unsigned i = 0; i < g_state.rs.size(); ++i) {
         const uint32_t expected = i >= kRsDeferredFirst && i < kRsComplexFirst ? R32(i * 4) : 0;
         if (g_state.rs[i] != expected) std::abort();
@@ -134,6 +230,11 @@ int main() {
     std::puts("PASS deferred-state boundaries and shader-constant bounds, DWORD counts and invalid registers");
     HeaderCapture hc;
     if (hc.Header(0)) std::abort();
+    const uint32_t short_header = uint32_t(guest.size() - 12);
+    std::memset(HostPtr(short_header), 0, 12);
+    const auto short_copy = hc.Header(short_header);
+    for (unsigned byte = 0; byte < 20; ++byte)
+        if (guest[short_copy + byte]) std::abort();
     for (unsigned t = 0; t < 40000; ++t) {
         const uint32_t p = 0x8000 + (rng() % 32) * 32;
         const uint32_t type = (rng() % 8) << 16;
@@ -145,11 +246,11 @@ int main() {
             for (unsigned i = size; i < 20; ++i) if (guest[at + i]) std::abort();
         };
         hc.batch.id = t + 1;
-        hc.Use(p);
-        if (hc.last_use_[p] != t + 1) std::abort();
-        hc.Use(0);
-        if (hc.last_use_.contains(0)) std::abort();
+        const auto previous = hc.headers_[p].last_use;
+        const auto unused = hc.Header(p, false);
+        if (hc.headers_[p].last_use != previous || hc.headers_.contains(0)) std::abort();
         const uint32_t copied = hc.Header(p);
+        if (copied != unused || hc.headers_[p].last_use != t + 1) std::abort();
         snapshot(copied);
         if (hc.Header(p) != copied) std::abort();
         if (type < 0x20000 || type == 0x30000) {
@@ -165,6 +266,7 @@ int main() {
     }
     hc.ring_ = 0;
     if (hc.Header(0xffffffffu) != 0xffffffffu) std::abort();
+    if (hc.headers_[0xffffffffu].last_use != hc.batch.id) std::abort();
     std::puts("PASS 40000 resource snapshots: short headers, mutations, cache collisions and ring expiration");
     std::puts("PASS 12000 capture/replay states: sparse/dense changes, unchanged draws, partial pieces, aligned payloads");
 #ifdef CAPTURE_BENCH
@@ -182,7 +284,6 @@ int main() {
             const uint32_t key = 0x180000 + ((i * 7) & 63) * 32;
             if (i % 127 == 0) guest[key + 8] ^= 1;
             sink ^= headers.Header(key);
-            headers.Use(key);
         }
         std::printf("BENCH resource header capture %.2f ns/lookup, check %x (host/qemu only)\n",
             std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count() / count, sink);

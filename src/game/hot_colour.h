@@ -11,9 +11,8 @@ inline uint32_t PackColour(f4 rgba) {
     const float32x4_t v = rgba;
     // FCVTZS saturates instead of SSE's integer-indefinite result. Invalid
     // lanes must contribute zero low bytes, including NaNs and +2^31.
-    const uint32x4_t valid =
-        vandq_u32(vcgeq_f32(v, vdupq_n_f32(-2147483648.0f)), vcltq_f32(v, vdupq_n_f32(2147483648.0f)));
-    const uint32x4_t words = vandq_u32(vreinterpretq_u32_s32(vcvtq_s32_f32(v)), valid);
+    const uint32x4_t belowOverflow = vcltq_f32(v, vdupq_n_f32(2147483648.0f));
+    const uint32x4_t words = vandq_u32(vreinterpretq_u32_s32(vcvtq_s32_f32(v)), belowOverflow);
     const uint8x16_t order = {8, 4, 0, 12, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255};
     return vgetq_lane_u32(vreinterpretq_u32_u8(vqtbl1q_u8(vreinterpretq_u8_u32(words), order)), 0);
 #else

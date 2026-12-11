@@ -36,8 +36,9 @@ if 'bool SameHeader(' in source:
 methods = ['uint32_t Put(', 'void Delta(']
 if 'void StoreDelta(' in source:
     methods.append('void StoreDelta(')
-methods.append('void SendRange(')
+methods.extend(['void SendRange(', 'void SendMasked('])
 text = '''#include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -61,6 +62,8 @@ struct Range { size_t off, len; };
 ''' + functions + '\n' + source[start:end] + '''
 struct Batch { uint64_t id = 1; std::vector<uint8_t> bytes; };
 struct Capture {
+    bool mask_ = true, check_ = false;
+    unsigned check_bad_ = 0, check_scans_ = 0;
     State sent_{};
     Batch batch;
     Batch* cur_ = &batch;
@@ -94,6 +97,13 @@ text += '\n'.join(function(s) for s in ['void UpdateViewportConstants(',
     'HLE_FASTCALL(D3DDevice_SetVertexShaderConstant4,',
     'HLE_FASTCALL(D3DDevice_SetVertexShaderConstantNotInlineFast,'])
 text += """
+namespace immediate {
+uint32_t g_im_prim = 8, g_im_mask = 0, g_im_count = 0;
+float g_im_attr[64]{};
+std::vector<float> g_im_packed;
+constexpr bool g_im_check = false;
+""" + function('uint32_t PackQuadRun(') + """
+}
 struct X86Context {};
 namespace d3d {
 gpu::State& State() { return g_state; }
@@ -110,19 +120,23 @@ void* HostPtr(uint32_t p) { return ::HostPtr(p); }
 }
 constexpr uint32_t kHeaderBytes = 20, kHeaderSlot = 32, kHeaderRing = 1u << 20;
 struct HeaderCapture {
-    struct HeaderCopy { uint32_t at = 0; uint64_t made = 0; uint8_t bytes[20]; };
-    template<class T> struct Recent { uint32_t key = 0; T* value = nullptr; };
-    std::unordered_map<uint32_t, HeaderCopy> headers_;
-    std::array<Recent<HeaderCopy>, 64> recent_headers_{};
-    std::array<Recent<uint64_t>, 64> recent_uses_{};
-    std::unordered_map<uint32_t, uint64_t> last_use_;
+""" + source[source.index('    struct HeaderCopy {'):source.index('    uint32_t ring_ = 0;')] + """
     Batch batch;
     Batch* cur_ = &batch;
     uint32_t ring_ = 0x10000;
     uint64_t ring_pos_ = 0, header_copies_ = 0;
-""" + '\n'.join(function(s) for s in ['uint32_t Scratch(', 'uint32_t Header(', 'void Use(']) + '\n};\n'
+""" + '\n'.join(function(s) for s in ['uint32_t Scratch(', 'uint32_t Header(']) + '\n};\n'
 source = (repo / 'switch/deko3d/deko3d_backend.cpp').read_text()
-text += '\n'.join(function(s) for s in ['uint32_t Simple(', 'bool IsGlowComposite(', 'void AlignGlow('])
+text += """
+#define LOG_FIRST(...) ((void)0)
+struct DekoBackend {
+    float dyn_ = 1, dyn_target_ = 15;
+    double dyn_ms_ = 0, burst_ms_ = 0;
+    uint32_t dyn_frames_ = 0, over_budget_ = 0;
+    void DynamicResolution(double);
+};
+""" + function('void DekoBackend::DynamicResolution(') + '\n'
+text += '\n'.join(function(s) for s in ['void CopyRows(', 'uint32_t Simple(', 'bool IsGlowComposite(', 'void AlignGlow('])
 text += (repo / 'tests/render_capture_test.inc').read_text()
 path = a.output / 'capture.cpp'
 path.write_text(text)

@@ -6,6 +6,15 @@
 #endif
 
 namespace gpu::dk {
+// Initialize both shadows on the first draw. Later draws leave unused bytes
+// untouched in both the GPU buffer and its shadow, even across shader changes.
+struct ConstantRanges {
+    uint32_t vertex, draw;
+};
+constexpr ConstantRanges ConstantBytes(bool valid, bool programmable, uint32_t vc, uint32_t dc, uint32_t fixedOffset) {
+    return {valid && !programmable ? 0u : vc, valid && programmable ? fixedOffset : dc};
+}
+
 inline bool SameFourConstants(const uint8_t* a, const uint8_t* b) {
 #ifdef __aarch64__
     const auto d0 = veorq_u8(vld1q_u8(a), vld1q_u8(b));

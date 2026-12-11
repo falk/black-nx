@@ -53,6 +53,9 @@ inline f4 GetXmm(const X86Xmm& x) {
     std::memcpy(&v, &x, 16);
     return v;
 }
+inline f4 InterpolateColour(f4 start, f4 end, float facing) {
+    return VAdd(VMulS(VSub(end, start), facing), start);
+}
 
 // sub_0015CFF0 (cdecl: object, emitter, index, unused, centre, corner, uv)
 // Frame: push ebp, the alignment, sub esp, 0x84, push ebx, push esi, push edi (esp = s from then on)
@@ -104,9 +107,7 @@ static void ParticleQuad(X86Context& __restrict ctx, uint8_t* base) {
     x3 = Load4(base, 0x565670u);
     x1 = Load4(base, edi + 0x130);
     X86_MEM32(s + 0x14) = X86_MEM32(0x295C70u);
-    x0 = Splat(F32(base, s + 0x14));
-    x3 = VAdd(x3, x2);
-    x3 = VMul(x3, x0);
+    x3 = VMulS(VAdd(x3, x2), F32(base, s + 0x14));
     x0 = Scalar(F32(base, 0x295C74u));
     x3 = VMul(x3, x1);
     Store4(base, s + 0x20, x3);
@@ -143,20 +144,16 @@ static void ParticleQuad(X86Context& __restrict ctx, uint8_t* base) {
     x0 = Load4(base, s + 0x30);
     x2 = Splat(0.0f);
     x0 = VMul(x0, x1);
-    x1 = Sh<0x39>(x0, x0);
     X86_MEM32(s + 0x24) = eax;
     eax = X86_MEM32(s + 0x3C);
     X86_MEM32(s + 0x20) = edx;
     edx = X86_MEM32(s + 0x38);
-    x0[0] = SAdd(x0[0], x1[0]);
     X86_MEM32(s + 0x2C) = eax;
     eax = up;
-    x3 = Sh<0x39>(x1, x1);
-    x0[0] = SAdd(x0[0], x3[0]);
+    x0[0] = SAdd(AddPair(x0), x0[2]);
     x3 = Load4(base, eax);
     eax = emitter;
     X86_MEM32(s + 0x28) = edx;
-    X86_MEM32(s + 0x14) = 0;
     X86_MEMF32(s + 0x14) = x0[0];
     x0 = Scalar(F32(base, eax + 0x24));
     x0[0] = SMul(x0[0], F32(base, s + 0x14));
@@ -169,19 +166,11 @@ static void ParticleQuad(X86Context& __restrict ctx, uint8_t* base) {
     esi = edi;
     edi = edx;
     // lerp of the object's two vectors at +0x10 and +0x20 by the clamped facing
-    x0 = VSub(Load4(base, edi), Load4(base, esi));
-    x1 = Splat(F32(base, s + 0x18));
-    x0 = VMul(x0, x1);
-    x0 = VAdd(x0, Load4(base, esi));
-    Store4(base, s + 0x40, x0);
-    x0 = Scalar(F32(base, 0x295CB4u));
-    x1 = Load4(base, s + 0x40);
+    x1 = InterpolateColour(Load4(base, esi), Load4(base, edi), F32(base, s + 0x18));
+    Store4(base, s + 0x40, x1);
     X86_MEM32(s + 0x1C) = X86_MEM32(0x295CB4u);
-    eax = s + 0x1C;
-    x0 = Splat(F32(base, s + 0x1C));
     eax = uv;
-    x3 = VMul(x3, x1);
-    x3 = VMul(x3, x0);
+    x3 = VMulS(VMul(x3, x1), F32(base, s + 0x1C));
     x0 = x2;
     x0[0] = x0[0] - F32(base, eax);
     X86_MEMF32(s + 0x50) = x0[0];
@@ -343,9 +332,7 @@ static void SpinQuad(X86Context& __restrict ctx, uint8_t* base) {
     x3 = Load4(base, 0x565650u);
     x1 = Load4(base, edi + 0x130);
     X86_MEM32(s + 0x18) = X86_MEM32(0x295C70u);
-    x0 = Splat(F32(base, s + 0x18));
-    x3 = VAdd(x3, x2);
-    x3 = VMul(x3, x0);
+    x3 = VMulS(VAdd(x3, x2), F32(base, s + 0x18));
     x0 = Scalar(F32(base, 0x295C74u));
     x3 = VMul(x3, x1);
     Store4(base, s + 0x20, x3);
@@ -378,16 +365,12 @@ static void SpinQuad(X86Context& __restrict ctx, uint8_t* base) {
     edx = X86_MEM32(s + 0x44);
     x3 = Splat(0.0f);
     x0 = VMul(x0, x1);
-    x1 = Sh<0x39>(x0, x0);
     X86_MEM32(s + 0x20) = ecx;
     ecx = X86_MEM32(s + 0x48);
-    x0[0] = SAdd(x0[0], x1[0]);
     X86_MEM32(s + 0x28) = ecx;
     X86_MEM32(s + 0x24) = edx;
     edx = X86_MEM32(s + 0x4C);
-    x2 = Sh<0x39>(x1, x1);
-    x0[0] = SAdd(x0[0], x2[0]);
-    X86_MEM32(s + 0x1C) = 0;
+    x0[0] = SAdd(AddPair(x0), x0[2]);
     X86_MEMF32(s + 0x1C) = x0[0];
     x0 = Scalar(F32(base, ebx + 0x24));
     x0[0] = SMul(x0[0], F32(base, s + 0x1C));
@@ -402,20 +385,12 @@ static void SpinQuad(X86Context& __restrict ctx, uint8_t* base) {
     X86_MEM32(s + 0x58) = edi;
     esi = edi;
     edi = ecx;
-    x0 = VSub(Load4(base, edi), Load4(base, esi));
-    x1 = Splat(F32(base, s + 0x18));
-    x0 = VMul(x0, x1);
-    x0 = VAdd(x0, Load4(base, esi));
-    Store4(base, s + 0xA0, x0);
-    x0 = Scalar(F32(base, 0x295CB4u));
-    x1 = Load4(base, s + 0xA0);
+    x1 = InterpolateColour(Load4(base, esi), Load4(base, edi), F32(base, s + 0x18));
+    Store4(base, s + 0xA0, x1);
     ecx = uv;
     X86_MEM32(s + 0x18) = X86_MEM32(0x295CB4u);
-    edx = s + 0x18;
-    x0 = Splat(F32(base, s + 0x18));
-    x2 = VMul(x2, x1);
+    x2 = VMulS(VMul(x2, x1), F32(base, s + 0x18));
     x1 = Scalar(F32(base, s + 0x3C));
-    x2 = VMul(x2, x0);
     x0 = x3;
     x0[0] = x0[0] - x1[0];
     X86_MEMF32(s + 0x40) = x0[0];

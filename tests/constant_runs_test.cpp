@@ -7,6 +7,20 @@
 int main() {
     std::mt19937 rng(901738);
     std::array<uint8_t, 4096 + 32> a{}, b{};
+    for (unsigned i = 0; i < 10000; ++i) {
+        const bool prog = rng() & 1;
+        auto ranges = gpu::dk::ConstantBytes(i != 0, prog, 2048, 2048, 704);
+        for (int j = 0; j < 20; ++j) b[rng() % 4096] ^= 1;
+        auto apply = [&](unsigned base, unsigned bytes) {
+            gpu::dk::ChangedConstantRuns(a.data()+base, b.data()+base, bytes, i != 0,
+                [&](unsigned off, unsigned n) { std::memcpy(a.data()+base+off, b.data()+base+off, n); });
+        };
+        apply(0, ranges.vertex);
+        apply(2048, ranges.draw);
+        if (prog && std::memcmp(a.data(), b.data(), 2048)) std::abort();
+        if (std::memcmp(a.data()+2048, b.data()+2048, prog ? 704 : 2048)) std::abort();
+    }
+    std::puts("PASS 10000 fixed and programmable shader transitions");
     for (unsigned t = 0; t < 40000; ++t) {
         const unsigned bytes = (1 + rng() % 256) * 16, alignment = t % 16;
         auto* shadow = a.data() + alignment;

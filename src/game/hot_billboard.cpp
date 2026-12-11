@@ -34,7 +34,7 @@ void Billboard(X86Context &ctx, uint8_t *base) {
         return;
     }
     const float scale = F32(base, emitter + 0x20), one = F32(base, 0x295C74);
-    const f4 rgba = VMul(VMul(Load4(base, colour), f4{scale, scale, scale, one}), Splat(F32(base, 0x295CB4)));
+    const f4 rgba = VMulS(VMul(Load4(base, colour), f4{scale, scale, scale, one}), F32(base, 0x295CB4));
     const f4 nx = VSub(Splat(0), Scalar(F32(base, size)));
     const f4 ny = VSub(Splat(0), Scalar(F32(base, size + 4)));
     f4 a = {nx[0], ny[0], 0, F32(base, s + 0x4C)};

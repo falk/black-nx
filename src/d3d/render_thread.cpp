@@ -17,6 +17,7 @@
 #endif
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
@@ -91,16 +92,6 @@ size_t At(const State& s, const void* p) {
 // Resource headers are aligned; mixing higher address bits avoids mapping
 // whole groups of neighbouring allocations onto the same recent-cache slots.
 size_t ResourceSlot(uint32_t header) { return ((header >> 4) ^ (header >> 10)) & 63; }
-
-// These snapshots are exactly 20 bytes. Compare them without an out-of-line
-// memcmp call or reading beyond a short resource's padded snapshot.
-bool SameHeader(const uint8_t* a, const uint8_t* b) {
-    uint64_t ax[2], bx[2];
-    uint32_t at, bt;
-    std::memcpy(ax, a, 16); std::memcpy(bx, b, 16);
-    std::memcpy(&at, a + 16, 4); std::memcpy(&bt, b + 16, 4);
-    return ((ax[0] ^ bx[0]) | (ax[1] ^ bx[1]) | uint64_t(at ^ bt)) == 0;
-}
 
 // bytes of the simple render states from method first to method last
 size_t SimpleBytes(uint32_t first, uint32_t last) { return size_t(last - first) + sizeof(uint32_t); }
@@ -235,11 +226,6 @@ public:
             index_bytes_ += size_t(count) * 2;
         }
         cur_->cmds.push_back(c);
-        for (uint32_t tex : s.textures) Use(tex);
-        for (uint32_t pal : s.palettes) Use(pal);
-        for (const auto& st : s.streams) Use(st.vb);
-        Use(s.rt.header);
-        Use(s.zs.header);
         Written(s.rt);
         if (cur_->cmds.size() >= kBatchCommands) Submit();
         uint64_t ns = Ns(t);
@@ -262,8 +248,6 @@ public:
             c.size = count * 16;
         }
         cur_->cmds.push_back(c);
-        Use(s.rt.header);
-        Use(s.zs.header);
         if (flags & kClearTarget) Written(s.rt);
         g_perf_capture_ns += Ns(t);
     }
@@ -283,8 +267,6 @@ public:
         c.s2 = dst;
         c.s2.header = Header(dst.header);
         cur_->cmds.push_back(c);
-        Use(src.header);
-        Use(dst.header);
         Written(dst);
         g_perf_capture_ns += Ns(t);
     }
@@ -295,7 +277,6 @@ public:
         c.s1 = front;
         c.s1.header = Header(front.header);
         cur_->cmds.push_back(c);
-        Use(front.header);
         // where the capture goes, every 300 frames
         static const bool diag = [] {
             const char* e = std::getenv("BLACK_PERF_DIAG");
@@ -371,13 +352,14 @@ public:
         WaitGpu(FenceFrame(fence));
     }
     bool Busy(uint32_t resource) override {
-        auto it = last_use_.find(resource);
-        return it != last_use_.end() && (it->second > done_.load() || !GpuDone(ResourceFrame(resource)));
+        auto it = headers_.find(resource);
+        return it != headers_.end() && it->second.last_use &&
+               (it->second.last_use > done_.load() || !GpuDone(ResourceFrame(resource)));
     }
     void WaitResource(uint32_t resource) override {
-        auto it = last_use_.find(resource);
-        if (it == last_use_.end()) return;
-        Wait(it->second, WaitFor::Resource, "resource");
+        auto it = headers_.find(resource);
+        if (it == headers_.end() || !it->second.last_use) return;
+        Wait(it->second.last_use, WaitFor::Resource, "resource");
         WaitGpu(ResourceFrame(resource));
     }
 
@@ -511,9 +493,11 @@ private:
     }
 
     uint32_t Put(const void* p, size_t n) {
-        size_t at = (cur_->bytes.size() + 3) & ~size_t(3);
-        cur_->bytes.resize(at + n);
-        std::memcpy(cur_->bytes.data() + at, p, n);
+        auto& bytes = cur_->bytes;
+        const size_t at = (bytes.size() + 3) & ~size_t(3);
+        if (at != bytes.size()) bytes.resize(at);
+        const auto* src = static_cast<const uint8_t*>(p);
+        if (n) bytes.insert(bytes.end(), src, src + n);
         return uint32_t(at);
     }
 
@@ -544,26 +528,31 @@ private:
 
     // A header as it is now. The console's push buffer takes a texture's format and address, and a surface's or vertex
     // buffer's address, when they are set; the title points the same header elsewhere before the GPU gets there.
-    uint32_t Header(uint32_t header) {
-        if (!header || !ring_) return header;
+    uint32_t Header(uint32_t header, bool used = true) {
+        if (!header) return 0;
+        auto& recent = recent_headers_[ResourceSlot(header)];
+        if (recent.key != header) recent = {header, &headers_[header]};
+        auto& copy = *recent.value;
+        if (used) copy.last_use = cur_->id;
+        if (!ring_) return header;
         // vertex buffer, index buffer and palette headers are 12 bytes: reading 20 can run off the end of the heap
-        const uint32_t type = kernel::R32(header) & 0x70000;  // 0 vertex, 0x10000 index, 0x30000 palette
-        uint8_t now[kHeaderBytes];
-        if (type < 0x20000 || type == 0x30000) {
-            std::memcpy(now, kernel::HostPtr(header), 12);
-            std::memset(now + 12, 0, kHeaderBytes - 12);
-        } else {
-            std::memcpy(now, kernel::HostPtr(header), kHeaderBytes);
-        }
-        Recent<HeaderCopy>& r = recent_headers_[ResourceSlot(header)];
-        HeaderCopy& c = r.key == header ? *r.value : headers_[header];
-        r = {header, &c};
-        if (c.made && SameHeader(c.bytes, now) && ring_pos_ - c.made < kHeaderRing / 2) return c.at;
-        c.at = Scratch(now, kHeaderBytes);
+        const auto* source = static_cast<const uint8_t*>(kernel::HostPtr(header));
+        uint32_t common;
+        uint64_t data_lock, format_size = 0;
+        std::memcpy(&common, source, 4);
+        std::memcpy(&data_lock, source + 4, 8);
+        const uint32_t type = common & 0x70000;
+        if (type >= 0x20000 && type != 0x30000) std::memcpy(&format_size, source + 12, 8);
+        if (copy.made && copy.common == common && copy.data_lock == data_lock &&
+            copy.format_size == format_size && ring_pos_ - copy.made < kHeaderRing / 2) return copy.at;
+        copy.common = common;
+        copy.data_lock = data_lock;
+        copy.format_size = format_size;
+        const auto* snapshot = reinterpret_cast<const uint8_t*>(&copy) + offsetof(HeaderCopy, common);
+        copy.at = Scratch(snapshot, kHeaderBytes);
         header_copies_++;
-        c.made = ring_pos_;
-        std::memcpy(c.bytes, now, kHeaderBytes);
-        return c.at;
+        copy.made = ring_pos_;
+        return copy.at;
     }
 
     // a field of the render thread's State, when it differs from what was sent
@@ -604,23 +593,28 @@ private:
         const uint8_t* sent = reinterpret_cast<const uint8_t*>(&sent_);
         const uint64_t dirty = mask_ ? dirty_mask : ~0ull;  // BLACK_VSC_MASK=0: every piece compared, as before
         dirty_mask = 0;
-        size_t off = r.off;
-        for (uint32_t p = 0; p < pieces; p++, off += kPiece) {
-            bool differs = false;
-            if (dirty >> p & 1) {
-                differs = !SamePiece(sent + off, now + off);
-            } else if (check_) {
-                differs = !SamePiece(sent + off, now + off);
-                if (differs) check_bad_++;
-            }
-            if (differs) StoreDelta(sent + off, now + off, kPiece);
+        // A draw usually changes only a few pieces. Visit set bits in wire order.
+        const uint64_t valid = pieces == 64 ? ~0ull : (1ull << pieces) - 1;
+        if (!check_ && (dirty & valid) == valid) {
+            SendRange(now, r);
+            return;
         }
-        if (check_) check_scans_++;
+        uint64_t pending = check_ ? valid : dirty & valid;
+        while (pending) {
+            const unsigned p = std::countr_zero(pending);
+            pending &= pending - 1;
+            const size_t at = r.off + p * kPiece;
+            if (SamePiece(sent + at, now + at)) continue;
+            if (check_ && !(dirty & (1ull << p))) ++check_bad_;
+            StoreDelta(sent + at, now + at, kPiece);
+        }
+        if (check_) ++check_scans_;
+        const size_t off = r.off + pieces * kPiece;
         SendRange(now, Range{off, r.off + r.len - off});
     }
 
     // what changed since the last command, in 64 byte pieces
-    void SendState(const State& s, bool fixed = false) {
+    void SendState(const State& s, bool drawing = false) {
         const uint8_t* now = reinterpret_cast<const uint8_t*>(&s);
         Cmd c{Op::State};
         size_t first = cur_->bytes.size();
@@ -631,16 +625,17 @@ private:
         }
         // Clear and the like read none of it; a draw with a vertex program neither
         bool prog = (s.vs_handle & 1) && s.vs && !s.vs->program.empty();
-        if (fixed && !prog)
+        if (drawing && !prog)
             for (const Range& r : fixed_) SendRange(now, r);
         std::array<uint32_t, 4> textures;
-        for (size_t i = 0; i < 4; i++) textures[i] = Header(s.textures[i]);
+        for (size_t i = 0; i < 4; i++) textures[i] = Header(s.textures[i], drawing);
         Delta(&sent_.textures, &textures, sizeof(textures));
         std::array<uint32_t, 4> palettes;
-        for (size_t i = 0; i < 4; i++) palettes[i] = Header(s.palettes[i]);
+        for (size_t i = 0; i < 4; i++) palettes[i] = Header(s.palettes[i], drawing);
         Delta(&sent_.palettes, &palettes, sizeof(palettes));
         auto streams = s.streams;
-        for (auto& st : streams) st.vb = Header(st.vb);
+        for (auto& st : streams)
+            if (st.vb) st.vb = Header(st.vb, drawing);
         Delta(&sent_.streams, &streams, sizeof(streams));
         Surface rt = s.rt;
         Surface zs = s.zs;
@@ -664,13 +659,6 @@ private:
         cur_->cmds.push_back(c);
     }
 
-    // resources by guest header: the batch that last read them
-    void Use(uint32_t header) {
-        if (!header) return;
-        Recent<uint64_t>& r = recent_uses_[ResourceSlot(header)];
-        if (r.key != header) r = {header, &last_use_[header]};
-        *r.value = cur_->id;
-    }
     void Written(const Surface& s) {
         // most draws go to the target the last one did: the set is touched when it changes
         if (!s.header || s.data == last_written_) return;
@@ -790,19 +778,19 @@ private:
 
     // the title's thread
     struct HeaderCopy {
-        uint32_t at = 0;
+        uint64_t last_use = 0;
         uint64_t made = 0;  // ring_pos_ after it was written
-        uint8_t bytes[kHeaderBytes];
+        uint32_t at = 0;
+        uint32_t common = 0;
+        uint64_t data_lock = 0, format_size = 0;
     };
+    static_assert(offsetof(HeaderCopy, format_size) + sizeof(uint64_t) - offsetof(HeaderCopy, common) == kHeaderBytes);
     std::unordered_map<uint32_t, HeaderCopy> headers_;
-    // the last few lookups, in front of the maps (their elements stay put)
-    template <typename T>
-    struct Recent {
+    struct RecentHeader {
         uint32_t key = 0;
-        T* value = nullptr;
+        HeaderCopy* value = nullptr;
     };
-    std::array<Recent<HeaderCopy>, 64> recent_headers_{};
-    std::array<Recent<uint64_t>, 64> recent_uses_{};
+    std::array<RecentHeader, 64> recent_headers_{};
     uint32_t ring_ = 0;
     uint64_t ring_pos_ = 0;
     Batch* cur_ = nullptr;
@@ -818,7 +806,6 @@ private:
         return !(e && *e == '0');
     }();
     uint64_t check_scans_ = 0, check_bad_ = 0;  // SendVsc under BLACK_CAPTURE_CHECK: captures, clean pieces that differed
-    std::unordered_map<uint32_t, uint64_t> last_use_;
     std::unordered_set<uint32_t> written_;  // surfaces drawn since their last read-back, by data address
     uint32_t last_written_ = ~0u;           // the physical address Written last put in written_
     std::unordered_set<uint64_t> logged_;   // perf diagnostic: read-backs named once, by address and kind

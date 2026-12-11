@@ -328,11 +328,20 @@ uint64_t MemSig(uint32_t data, uint32_t total) {
     return sig;
 }
 
+void CopyRows(uint8_t* dst, size_t dp, const uint8_t* src, size_t sp, size_t bytes, size_t rows) {
+    if (dp == bytes && sp == bytes) {
+        std::memcpy(dst, src, bytes * rows);
+        return;
+    }
+    for (size_t y = 0; y < rows; ++y) std::memcpy(dst + y * dp, src + y * sp, bytes);
+}
+
 // MemSig samples a big surface and misses small writes: after a Sync every byte is compared
 bool Changed(const Target& t) {
     if (t.drawn || t.read.empty()) return false;
     uint32_t row = t.gw * 4, pitch = GuestPitch(t.gw);
     const uint8_t* p = static_cast<const uint8_t*>(kernel::HostPtr(t.data));
+    if (pitch == row) return std::memcmp(p, t.read.data(), size_t(row) * t.gh) != 0;
     for (uint32_t y = 0; y < t.gh; y++)
         if (std::memcmp(p + size_t(y) * pitch, &t.read[size_t(y) * row], row)) return true;
     return false;
@@ -604,6 +613,7 @@ private:
         bool blur[4] = {};
         bool align_glow = false;
     };
+    uint32_t StageSampler(const State& s, int i, bool clamp, bool target, bool shadow);
     void BindTexture(const State& s, int i, Stage& st);
     const Img* BindGuestTexture(const State& s, int i, const TextureDesc& d, const FormatInfo& fi, Stage& st);
     void SetSamplersAndTextures(const State& s, const Assembled& a, const Stage& st);
@@ -633,15 +643,14 @@ private:
     uint32_t sampler_next_ = 0;
     uint64_t sampler_epoch_ = 1;
     struct LastSampler {
-        DkSampler value{};
+        std::array<uint32_t, 13> inputs{};
         uint64_t epoch = 0;
         uint32_t slot = 0;
     } last_sampler_[4];
-    static constexpr bool draw_fast_ = true;
     uint64_t draw_epoch_ = 1;
     template<class T> bool Changed(dk::DrawCache<T>& cache, const T& value) {
         perf_.state_checks++;
-        bool bind = cache.Update(value, draw_epoch_, draw_fast_);
+        bool bind = cache.Update(value, draw_epoch_);
         perf_.state_emits += bind;
         return bind;
     }
@@ -707,6 +716,8 @@ private:
     float dyn_ = 1.0f, dyn_target_ = 15.0f;
     double dyn_ms_ = 0;
     uint32_t dyn_frames_ = 0;
+    uint32_t over_budget_ = 0;
+    double burst_ms_ = 0;
     // the part of a scaled target drawing writes now, at this frame's dyn_
     uint32_t NowW(const Target& t) const { return t.img.w == t.gw ? t.gw : std::max(1u, uint32_t(std::lround(t.img.w * dyn_))); }
     uint32_t NowH(const Target& t) const { return t.img.h == t.gh ? t.gh : std::max(1u, uint32_t(std::lround(t.img.h * dyn_))); }
@@ -742,10 +753,8 @@ private:
     uint64_t last_vs_key_ = 0, last_ps_key_ = 0;
     const DkShader* last_vs_ = nullptr;
     const DkShader* last_ps_ = nullptr;
-    // the constant blocks last bound, in this frame's ring (0: none yet)
     std::array<std::array<float, 4>, 192> last_vc_{};
     DrawConstants last_dc_{};
-    DkGpuAddr last_vc_gpu_ = 0, last_dc_gpu_ = 0;
     // the vertex constants and the draw constants live in one buffer each for the renderer's life; a draw pushes the
     // 16 byte registers that changed inline (pipelined: earlier draws keep the old values, after deko9's PushConstants)
     Mem vc_ubo_, dc_ubo_;
@@ -1040,7 +1049,6 @@ void DekoBackend::BeginFrame() {
     dkCmdBufBindImageDescriptorSet(cmd_, descs_.gpu, kImageDescs);
     dkCmdBufBindSamplerDescriptorSet(cmd_, descs_.gpu + kImageDescs * sizeof(DkImageDescriptor), kSamplerDescs);
     bound_rt_ = bound_ds_ = nullptr;
-    last_vc_gpu_ = last_dc_gpu_ = 0;
     dkCmdBufBindUniformBuffer(cmd_, DkStage_Vertex, 0, vc_ubo_.gpu, vc_ubo_.size);
     dkCmdBufBindUniformBuffer(cmd_, DkStage_Vertex, 1, dc_ubo_.gpu, dc_ubo_.size);
     dkCmdBufBindUniformBuffer(cmd_, DkStage_Fragment, 1, dc_ubo_.gpu, dc_ubo_.size);
@@ -1226,9 +1234,7 @@ void DekoBackend::UploadPixels(Img& img, uint32_t level, uint32_t face, const ui
     uint32_t bytes = row_bytes * rows * depth;
     Span sp = Upload(bytes, 256);
     if (!sp.cpu) return;
-    for (uint32_t z = 0; z < depth; z++)
-        for (uint32_t y = 0; y < rows; y++)
-            std::memcpy(sp.cpu + (size_t(z) * rows + y) * row_bytes, px + (size_t(z) * rows + y) * pitch, row_bytes);
+    CopyRows(sp.cpu, row_bytes, px, pitch, row_bytes, size_t(rows) * depth);
     Hazard(img, Access::CopyWrite);
     DkImageView v;
     dkImageViewDefaults(&v, &img.image);
@@ -1538,8 +1544,10 @@ void DekoBackend::BindTexture(const State& s, int i, Stage& st) {
     info.kind = TextureKind(d);
     info.rect = d.linear;
     // rendered by the GPU: sample the target itself; DXT data loaded over a target's memory is not it
-    auto tit = targets_.find(SizedTargetKey(d.data, fi.depth, d.width, d.height));
-    if (tit != targets_.end() && !d.cube && d.depth == 1 && !fi.compressed) {
+    auto tit = targets_.end();
+    if (!fi.compressed && !d.cube && d.depth == 1)
+        tit = targets_.find(SizedTargetKey(d.data, fi.depth, d.width, d.height));
+    if (tit != targets_.end()) {
         Target& t = tit->second;
         if (&t == bound_ds_) return;
         st.rt[i] = true;
@@ -1599,52 +1607,58 @@ void DekoBackend::BindTexture(const State& s, int i, Stage& st) {
 }
 
 // D3DTEXF: 1 point, 2 linear, 3 anisotropic
+uint32_t DekoBackend::StageSampler(const State& s, int i, bool clamp, bool target, bool shadow) {
+    const auto& t = s.tss[size_t(i)];
+    const std::array<uint32_t, 13> inputs{
+        t[kTssAddressU], t[kTssAddressV], t[kTssAddressW], t[kTssMagFilter], t[kTssMinFilter],
+        t[kTssMipFilter], t[kTssMipLodBias], t[kTssMaxMipLevel], t[kTssMaxAnisotropy], t[kTssBorderColor],
+        clamp, target ? 1u : aniso_, shadow ? Cmp(s.rs[kRsShadowFunc]) : 0u};
+    LastSampler& last = last_sampler_[i];
+    if (last.epoch == sampler_epoch_ && last.inputs == inputs) {
+        perf_.sampler_hits++;
+        return last.slot;
+    }
+
+    DkSampler sm;
+    dkSamplerDefaults(&sm);
+    uint32_t mag = t[kTssMagFilter], min = t[kTssMinFilter], mip = t[kTssMipFilter];
+    sm.minFilter = min >= 2 ? DkFilter_Linear : DkFilter_Nearest;
+    sm.magFilter = mag >= 2 ? DkFilter_Linear : DkFilter_Nearest;
+    sm.mipFilter = mip == 2 ? DkMipFilter_Linear : mip == 1 ? DkMipFilter_Nearest : DkMipFilter_None;
+    if (min == 3 || mag == 3) sm.maxAnisotropy = float(std::clamp<uint32_t>(t[kTssMaxAnisotropy], 1, 16));
+    // Mipmapped linear textures filtered anisotropically,
+    // the floors and walls seen at a slant stay sharp at 720p
+    if (aniso_ > 1 && mip && min >= 2 && !target) sm.maxAnisotropy = std::max(sm.maxAnisotropy, float(aniso_));
+    sm.wrapMode[0] = Address(clamp && t[kTssAddressU] == 1 ? 3 : t[kTssAddressU]);
+    sm.wrapMode[1] = Address(clamp && t[kTssAddressV] == 1 ? 3 : t[kTssAddressV]);
+    sm.wrapMode[2] = Address(t[kTssAddressW]);
+    sm.lodBias = Bits(t[kTssMipLodBias]);
+    sm.lodClampMin = float(t[kTssMaxMipLevel]);
+    sm.lodClampMax = mip ? 1000.0f : sm.lodClampMin;
+    float bc[4];
+    Color(t[kTssBorderColor], bc);
+    for (int c = 0; c < 4; c++) sm.borderColor[c].value_f = bc[c];
+    if (shadow) {
+        // the console tests texel OP r, deko3d tests r OP texel
+        static const uint8_t swap[8] = {0, 4, 2, 6, 1, 5, 3, 7};
+        sm.compareEnable = true;
+        sm.compareOp = DkCompareOp(swap[Cmp(s.rs[kRsShadowFunc]) - 1] + 1);
+        sm.mipFilter = DkMipFilter_None;
+        sm.maxAnisotropy = 1.0f;
+    }
+    const uint32_t slot = SamplerSlot(sm);
+    last = {inputs, sampler_epoch_, slot};
+    return slot;
+}
+
 void DekoBackend::SetSamplersAndTextures(const State& s, const Assembled& a, const Stage& st) {
     bool clamp = UnitTexcoords(a);
     std::array<DkResHandle, 4> handles;
     for (int i = 0; i < 4; i++) {
-        const auto& t = s.tss[size_t(i)];
-        DkSampler sm;
-        dkSamplerDefaults(&sm);
-        uint32_t mag = t[kTssMagFilter], min = t[kTssMinFilter], mip = t[kTssMipFilter];
-        sm.minFilter = min >= 2 ? DkFilter_Linear : DkFilter_Nearest;
-        sm.magFilter = mag >= 2 ? DkFilter_Linear : DkFilter_Nearest;
-        sm.mipFilter = mip == 2 ? DkMipFilter_Linear : mip == 1 ? DkMipFilter_Nearest : DkMipFilter_None;
-        if (min == 3 || mag == 3) sm.maxAnisotropy = float(std::clamp<uint32_t>(t[kTssMaxAnisotropy], 1, 16));
-        // Mipmapped linear textures filtered anisotropically,
-        // the floors and walls seen at a slant stay sharp at 720p
-        if (aniso_ > 1 && mip && min >= 2 && !st.rt[i]) sm.maxAnisotropy = std::max(sm.maxAnisotropy, float(aniso_));
-        sm.wrapMode[0] = Address(clamp && t[kTssAddressU] == 1 ? 3 : t[kTssAddressU]);
-        sm.wrapMode[1] = Address(clamp && t[kTssAddressV] == 1 ? 3 : t[kTssAddressV]);
-        sm.wrapMode[2] = Address(t[kTssAddressW]);
-        sm.lodBias = Bits(t[kTssMipLodBias]);
-        sm.lodClampMin = float(t[kTssMaxMipLevel]);
-        sm.lodClampMax = mip ? 1000.0f : sm.lodClampMin;
-        float bc[4];
-        Color(t[kTssBorderColor], bc);
-        for (int c = 0; c < 4; c++) sm.borderColor[c].value_f = bc[c];
-        if (st.info[i].shadow) {
-            // the console tests texel OP r, deko3d tests r OP texel
-            static const uint8_t swap[8] = {0, 4, 2, 6, 1, 5, 3, 7};
-            sm.compareEnable = true;
-            sm.compareOp = DkCompareOp(swap[Cmp(s.rs[kRsShadowFunc]) - 1] + 1);
-            sm.mipFilter = DkMipFilter_None;
-            sm.maxAnisotropy = 1.0f;
-        }
         const Img* img = st.img[i];
         if (!img) img = &dummy_[st.info[i].kind];
         else Hazard(const_cast<Img&>(*img), Access::Sample);
-        LastSampler& last = last_sampler_[i];
-        uint32_t slot;
-        if (last.epoch == sampler_epoch_ && !std::memcmp(&last.value, &sm, sizeof(sm))) {
-            slot = last.slot;
-            perf_.sampler_hits++;
-        } else {
-            slot = SamplerSlot(sm);
-            last.value = sm;
-            last.slot = slot;
-            last.epoch = sampler_epoch_;
-        }
+        const uint32_t slot = StageSampler(s, i, clamp, st.rt[i], st.info[i].shadow);
         handles[i] = dkMakeTextureHandle(img->desc, slot);
     }
     if (descs_dirty_) {
@@ -1729,10 +1743,15 @@ void DekoBackend::SetPipelineState(const State& s, const Assembled& a) {
 }
 
 void DekoBackend::SetConstants(const State& s, const DrawShaders& sh, const Stage& st, uint32_t gw, uint32_t gh, bool points) {
-    // the vertex constants and the draw constants go up only when they differ from the last draw's this frame
     static_assert(sizeof(last_vc_) == sizeof(s.vsc));
-    PushChanged(vc_ubo_, last_vc_.data(), s.vsc.data(), sizeof(s.vsc));
-    DrawConstants c{};
+    // Only VertexProgramGlsl references c[192]. The DC fields starting at
+    // wv are exclusive to fixed function shaders. Keep spread in the shared prefix.
+    constexpr auto fixedOffset = offsetof(DrawConstants, wv);
+    static_assert(fixedOffset % 16 == 0);
+    const auto bytes = dk::ConstantBytes(consts_valid_, sh.prog, sizeof(s.vsc), sizeof(DrawConstants), fixedOffset);
+    if (bytes.vertex) PushChanged(vc_ubo_, last_vc_.data(), s.vsc.data(), bytes.vertex);
+    DrawConstants c;
+    std::memset(&c, 0, bytes.draw);
     c.surf[0] = float(gw);
     c.surf[1] = float(gh);
     c.surf[2] = 1.0f / s.zscale;
@@ -1816,7 +1835,7 @@ void DekoBackend::SetConstants(const State& s, const DrawShaders& sh, const Stag
         for (int i = 0; i < 8; i++)
             if ((sh.fk.types >> (i * 2)) & 3) LightToView(s.lights[size_t(i)], vm, c.lt[i]);
     }
-    PushChanged(dc_ubo_, &last_dc_, &c, sizeof(c));
+    PushChanged(dc_ubo_, &last_dc_, &c, bytes.draw);
     consts_valid_ = true;
 }
 
@@ -2280,7 +2299,7 @@ void DekoBackend::Sync(uint32_t data, uint32_t) {
     // colour targets are 32 bit linear in guest memory, the pitch rounds to 64 bytes
     uint32_t pitch = GuestPitch(t.gw);
     uint8_t* guest = static_cast<uint8_t*>(kernel::HostPtr(data));
-    for (uint32_t y = 0; y < t.gh; y++) std::memcpy(guest + size_t(y) * pitch, &px[size_t(y) * t.gw * 4], t.gw * 4);
+    CopyRows(guest, pitch, px.data(), t.gw * 4, t.gw * 4, t.gh);
     t.read = std::move(px);
     t.drawn = false;
     t.sig = MemSig(t.data, t.bytes);
@@ -2309,7 +2328,7 @@ bool DekoBackend::DeliverLate(uint32_t data) {
         armDCacheFlush(l.buf[best].cpu, l.gw * l.gh * 4);
         uint32_t pitch = GuestPitch(l.gw);
         uint8_t* guest = static_cast<uint8_t*>(kernel::HostPtr(data));
-        for (uint32_t y = 0; y < l.gh; y++) std::memcpy(guest + size_t(y) * pitch, l.buf[best].cpu + size_t(y) * l.gw * 4, l.gw * 4);
+        CopyRows(guest, pitch, l.buf[best].cpu, l.gw * 4, l.gw * 4, l.gh);
         l.delivered = l.frame[best];
     }
     // the signature of what guest memory holds now, taken here on the title's thread before it writes more; RecordLate
@@ -2602,18 +2621,29 @@ void DekoBackend::ReleaseOldTextures() {
     }
 }
 
-// every 15 frames toward the GPU time to hold: the time goes with the pixels, the square of dyn_; at most 0.05 a step,
-// between 0.75 (540p of 720p) and 1, inside 85% to 100% of the target left alone
 void DekoBackend::DynamicResolution(double gpu_ms) {
     if (dyn_target_ <= 0) return;
+    if (gpu_ms > 1000.0 / 60) {
+        ++over_budget_;
+        burst_ms_ += gpu_ms;
+    } else {
+        over_budget_ = 0;
+        burst_ms_ = 0;
+    }
     dyn_ms_ += gpu_ms;
-    if (++dyn_frames_ < 15) return;
-    double avg = dyn_ms_ / dyn_frames_;
+    ++dyn_frames_;
+    const bool burst = over_budget_ >= 4;
+    if (!burst && dyn_frames_ < 15) return;
+    double avg = burst ? burst_ms_ / over_budget_ : dyn_ms_ / dyn_frames_;
     dyn_ms_ = 0;
     dyn_frames_ = 0;
+    if (burst) {
+        over_budget_ = 0;
+        burst_ms_ = 0;
+    }
     if (avg <= dyn_target_ && avg >= dyn_target_ * 0.85) return;
     float want = dyn_ * float(std::sqrt(dyn_target_ * 0.93 / avg));
-    want = std::clamp(want, dyn_ - 0.05f, dyn_ + 0.05f);
+    want = std::clamp(want, dyn_ - (burst ? 0.125f : 0.05f), dyn_ + 0.05f);
     want = std::clamp(std::round(want * 64.0f) / 64.0f, 0.75f, 1.0f);
     if (want != dyn_) LOG_FIRST(64, "deko3d: dynamic resolution %.3f (gpu %.2f ms)", want, avg);
     dyn_ = want;
@@ -2775,15 +2805,15 @@ void DekoBackend::LogPerf() {
             roi_game_ticks_ = R_SUCCEEDED(game_rc) ? game_ticks : 0;
             LOGI("ROI_CPU: window=%u render_cpu_ms=%.2f guest_14_cpu_ms=%.2f (-1 unavailable)", roi_window_, render_cpu, game_cpu);
             const bool settle = roi_window_ == 0 && roi_samples_ < 2;
-            LOGI("ROI: window=%u draw_fast=%u res=%ux%u state=%s frames=%.0f elapsed_ms=%.1f fps=%.2f p50_ms=%.2f p90_ms=%.2f p99_ms=%.2f over17_5=%zu gpu_ms=%.2f gpu_frames=%u title_active_wall_ms=%.2f capture_ms=%.2f record_ms=%.2f rt_wait_ms=%.2f gpu_wait_ms=%.2f draws=%.0f upload_mb=%.3f shaders=%llu compile_ms=%.2f",
-                 roi_window_, unsigned(draw_fast_), uint32_t(std::lround(HostW(guest_w_) * dyn_)), uint32_t(std::lround(HostH(guest_h_) * dyn_)),
+            LOGI("ROI: window=%u draw_fast=1 res=%ux%u state=%s frames=%.0f elapsed_ms=%.1f fps=%.2f p50_ms=%.2f p90_ms=%.2f p99_ms=%.2f over17_5=%zu gpu_ms=%.2f gpu_frames=%u title_active_wall_ms=%.2f capture_ms=%.2f record_ms=%.2f rt_wait_ms=%.2f gpu_wait_ms=%.2f draws=%.0f upload_mb=%.3f shaders=%llu compile_ms=%.2f",
+                 roi_window_, uint32_t(std::lround(HostW(guest_w_) * dyn_)), uint32_t(std::lround(HostH(guest_h_) * dyn_)),
                  settle ? "settle" : "measure", n, el, n * 1000 / el, pct(0.5), pct(0.9), pct(0.99), slow,
                  gpu_frames_ ? gpu_ms_ / gpu_frames_ : 0, gpu_frames_, el / n - rt_wait - title_wait,
                  capture, perf_.draw / n, rt_wait, title_wait, perf_.draws / n, perf_.upload / n / 1048576.,
                  (unsigned long long)perf_.compiles, perf_.compile);
             LOGI("ROI: parts_ms assemble=%.2f textures=%.2f constants=%.2f geometry=%.2f present=%.2f sync=%.2f tex_upload=%.2f",
                  perf_.assemble/n, perf_.bind/n, perf_.consts/n, perf_.geometry/n, perf_.present/n, perf_.sync/n, perf_.texup/n);
-            LOGI("ROI_DRAW: draw_fast=%u state_checks=%.0f state_emits=%.0f sampler_hits=%.0f", unsigned(draw_fast_),
+            LOGI("ROI_DRAW: draw_fast=1 state_checks=%.0f state_emits=%.0f sampler_hits=%.0f",
                  perf_.state_checks/n, perf_.state_emits/n, perf_.sampler_hits/n);
             LOGI("ROI_WAIT: readback_ms=%.2f resource_ms=%.2f fence_ms=%.2f flush_ms=%.2f copy_ms=%.2f next_frame_ms=%.2f waits=%.1f blocking_readbacks=%.1f late_readbacks=%.1f",
                  g_perf_wait_kind_ns[0].exchange(0)/n/1e6, g_perf_wait_kind_ns[1].exchange(0)/n/1e6,
@@ -2822,12 +2852,12 @@ void DekoBackend::LogPerf() {
     perf_ = Perf{};
 #ifdef BLACK_ROI_BUILD
     if (roi_ && ++roi_samples_ >= 10) {
-        if (roi_frames_ > 0) LOGI("ROI_SUMMARY: window=%u draw_fast=%u res=%s frames=%.0f fps=%.2f gpu_ms=%.2f capture_ms=%.2f record_ms=%.2f",
-            roi_window_, unsigned(draw_fast_), "1280x720", roi_frames_, roi_frames_ * 1000 / roi_elapsed_,
+        if (roi_frames_ > 0) LOGI("ROI_SUMMARY: window=%u draw_fast=1 res=%s frames=%.0f fps=%.2f gpu_ms=%.2f capture_ms=%.2f record_ms=%.2f",
+            roi_window_, "1280x720", roi_frames_, roi_frames_ * 1000 / roi_elapsed_,
             roi_gpu_frames_ ? roi_gpu_ / roi_gpu_frames_ : 0, roi_capture_ / roi_frames_, roi_record_ / roi_frames_);
         ++roi_window_; roi_samples_ = 0;
         roi_elapsed_ = roi_frames_ = roi_gpu_ = roi_gpu_frames_ = roi_capture_ = roi_record_ = 0;
-        LOGI("ROI: window=%u draw_fast=%u fixed 1280x720", roi_window_, unsigned(draw_fast_));
+        LOGI("ROI: window=%u draw_fast=1 fixed 1280x720", roi_window_);
     }
 #endif
     perf_t_ = Clock::now();

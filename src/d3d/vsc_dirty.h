@@ -22,9 +22,8 @@ inline uint64_t g_rs_dirty = ~0ull;   // State::rs through State::tss, by 64 byt
 
 inline void DirtyVsc(uint32_t reg, uint32_t count) {
     if (!count || reg >= kVscRegisters) return;
-    uint32_t last = reg + count - 1;
-    if (last >= kVscRegisters) last = kVscRegisters - 1;
-    for (uint32_t p = reg >> 2; p <= last >> 2; p++) g_vsc_dirty |= 1ull << p;
+    const uint32_t last = count >= kVscRegisters - reg ? kVscRegisters - 1 : reg + count - 1;
+    g_vsc_dirty |= (~0ull << (reg >> 2)) & (~0ull >> (63 - (last >> 2)));
 }
 
 // bytes [p, p + n) of the range starting at `range`, in the mask with a bit per piece
@@ -33,7 +32,7 @@ inline void DirtyBytes(uint64_t& mask, const void* range, const void* p, size_t 
     size_t off = size_t(static_cast<const uint8_t*>(p) - static_cast<const uint8_t*>(range));
     size_t first = off / kDirtyPiece, last = (off + n - 1) / kDirtyPiece;
     if (last > 63) last = 63;
-    for (size_t i = first; i <= last; i++) mask |= 1ull << i;
+    if (first <= last) mask |= (~0ull << first) & (~0ull >> (63 - last));
 }
 
 }  // namespace d3d

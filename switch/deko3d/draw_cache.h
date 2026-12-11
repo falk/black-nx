@@ -12,8 +12,7 @@ template<class T> class DrawCache {
     T value_{};
     uint64_t epoch_ = 0;
 public:
-    bool Update(const T& value, uint64_t epoch, bool enabled) {
-        if (!enabled) return true;
+    bool Update(const T& value, uint64_t epoch) {
         if (epoch_ == epoch && !std::memcmp(&value_, &value, sizeof(T))) return false;
         std::memcpy(&value_, &value, sizeof(T));
         epoch_ = epoch;

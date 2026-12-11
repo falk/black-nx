@@ -49,6 +49,14 @@ inline f4 MulExact(f4 a, f4 b) {
 #endif
 }
 
+inline f4 MulExact(f4 a, float b) {
+#if defined(__aarch64__)
+    return VMulS(a, b);
+#else
+    return MulExact(a, Splat(b));
+#endif
+}
+
 constexpr uint32_t kOne = 0x295C74;        // 1.0f
 constexpr uint32_t kVertices = 0x53CAE0;   // the particle vertex buffer: 0x20 bytes a vertex, 4 a particle
 constexpr uint32_t kBuilders = 0x289DF0;   // quad builder of each particle type, indexed by emitter[0x64]
@@ -133,49 +141,24 @@ static void RotatingQuad(X86Context& __restrict ctx, uint8_t* base) {
     f4 x5 = Scalar(mf(0x14));  // sin
     x3 = Scalar(F32(base, kOne));
     const uint32_t size = X86_MEM32(ebp + 0x20);
-    mf(0x24) = x1[0];
-    mf(0x28) = x3[0];
-    x0 = Lane0(x2, x2[0] - x5[0]);  // -sin
-    mf(0x20) = x0[0];
-    f4 x4 = ld(0x20);  // (-sin, cos, 1, w)
-    mf(0x20) = x1[0];
-    mf(0x24) = x5[0];
-    mf(0x28) = x3[0];
-    st(0xA0, x4);
-    x4 = ld(0x20);  // (cos, sin, 1, w)
-    st(0xB0, x4);
-    mf(0x20) = x5[0];
-    mf(0x28) = x3[0];
-    x4 = Lane0(x2, x2[0] - x1[0]);  // -cos
-    mf(0x24) = x4[0];
-    f4 x6 = ld(0x20);  // (sin, -cos, 1, w)
-    mf(0x24) = x0[0];
-    mf(0x20) = x4[0];
-    mf(0x28) = x3[0];
-    x4 = ld(0x20);  // (-cos, -sin, 1, w)
-    mf(0x20) = x0[0];
-    x0 = Load4(base, size);
-    mf(0x24) = x1[0];
-    mf(0x28) = x2[0];
-    st(0xD0, x4);
-    x4 = ld(0x20);  // (-sin, cos, 0, w)
-    st(0xC0, x6);
-    x6 = x0;
-    mf(0x20) = x1[0];
-    mf(0x24) = x5[0];
-    mf(0x28) = x2[0];
-    x1 = ld(0x20);  // (cos, sin, 0, w)
-    x6 = VMul(x6, x4);
-    x0 = VMul(x0, x1);
+    const float cosAngle = x1[0], sinAngle = x5[0], one = x3[0], scratchW = mf(0x2C);
+    const float negSin = 0.0f - sinAngle, negCos = 0.0f - cosAngle;
+    st(0xA0, f4{negSin, cosAngle, one, scratchW});
+    st(0xB0, f4{cosAngle, sinAngle, one, scratchW});
+    st(0x20, f4{negSin, negSin, one, scratchW});
+    const f4 extent = Load4(base, size);
+    st(0xD0, f4{negCos, negSin, one, scratchW});
+    st(0xC0, f4{sinAngle, negCos, one, scratchW});
+    f4 x4;
+    f4 x6 = VMul(extent, f4{negSin, cosAngle, 0, scratchW});
+    x0 = VMul(extent, f4{cosAngle, sinAngle, 0, scratchW});
     st(0x40, x6);  // corner 0 = size * (-sin, cos, 0, w)
     st(0x50, x0);  // corner 1 = size * (cos, sin, 0, w)
     // corners 2 and 3: the first two negated (xorps with the sign bit)
     const f4 sign = Splat(-0.0f);
     typedef uint32_t u4 __attribute__((vector_size(16)));
-    x0 = f4(u4(sign) ^ u4(ld(0x40)));
-    st(0x20, x0);
-    st(0x60, x0);
-    x0 = f4(u4(sign) ^ u4(ld(0x50)));
+    st(0x60, f4(u4(sign) ^ u4(x6)));
+    x0 = f4(u4(sign) ^ u4(x0));
     st(0x20, x0);
     st(0x70, x0);
     // the slots at 0x14 and 0x18 end with the colour scale and the second end of the colour lerp
@@ -196,15 +179,10 @@ static void RotatingQuad(X86Context& __restrict ctx, uint8_t* base) {
         st(0x40 + i, x1);
         x1 = VMul(ld(0xA0 + i), x0);
         st(0xA0 + i, x1);
-        x1 = Load4(base, eax);
-        x0 = VMul(ld(0xA0 + i), x1);
-        x1 = Shuf<0x39>(x0, x0);
-        x0[0] = AddPair(x0);  // addss xmm0, xmm1: lane 0 + lane 1
-        x4 = Shuf<0x39>(x1, x1);
-        x0[0] = SAdd(x0[0], x4[0]);
-        mf(0x1C) = x2[0];
-        mf(0x1C) = x0[0];
-        x0 = Scalar(SMul(F32(base, ecx + 0x24), mf(0x1C)));
+        const f4 product = VMul(x1, Load4(base, eax));
+        const float dot = SAdd(AddPair(product), product[2]);
+        mf(0x1C) = dot;
+        x0 = Scalar(SMul(F32(base, ecx + 0x24), dot));
         x0[0] = SAdd(x0[0], F32(base, ecx + 0x20));
         x4 = Load4(base, X86_MEM32(ebp + 0x18));  // the colour
         mf(0x14) = x0[0];
@@ -217,11 +195,8 @@ static void RotatingQuad(X86Context& __restrict ctx, uint8_t* base) {
         x4 = VMul(x4, x0);
         x4 = x4 * x5;  // x5: [0x295CB4] in every lane
         st(0x20, x4);
-        m32(0x84) = m32(0x2C);
-        m32(0x80) = m32(0x20);
-        m32(0x88) = m32(0x24);
-        m32(0x8C) = m32(0x28);
-        x0 = Scalar(mf(0x28));
+        st(0x80, Shuf<0x9C>(x4, x4));
+        x0 = Scalar(x4[2]);
         X86_MEM32(edx + 8) = PackColour(x4);
         X86_MEM32(edx - 8) = m32(0x40 + i);
         X86_MEM32(edx - 4) = m32(0x44 + i);
@@ -370,12 +345,11 @@ static void ParticleBatch(X86Context& __restrict ctx, uint8_t* base) {
                         const float age2 = x1[0] * x1[0];
                         x1 = ld(0x100);
                         mf(0xE4) = age2;
-                        x0 = Splat(age2);
                         x4[0] = SAdd(x4[0], x5[0]);
                         x4[0] = x4[0] - f(esi + 0x8C);  // growth
-                        x1 = MulExact(x1, x0);
+                        x1 = MulExact(x1, age2);
                         mf(0xAC) = x4[0];
-                        x4 = MulExact(Load4(base, eax + 0x10), Splat(x4[0]));
+                        x4 = MulExact(Load4(base, eax + 0x10), x4[0]);
                         x0 = VAdd(p0, x4);
                         x0 = VAdd(x0, x1);  // the position
                         m32(0xD4) = s + 0x10;
@@ -400,33 +374,31 @@ static void ParticleBatch(X86Context& __restrict ctx, uint8_t* base) {
                             Count(kDepthCulled);
                             break;
                         }
-                        x0 = Scalar(f(ebx + 0x60));
+                        const float marginX = f(ebx + 0x60);
+                        const float marginY = f(ebx + 0x64);
+                        // Compute all four planes together, keeping the guest exit order.
+                        const f4 margins = {marginX, marginY, marginX + x7[0], marginY + x7[0]};
+                        const f4 bounds = MulExact(margins, x5[0]);
                         x4 = Scalar(clip[0]);
-                        x0[0] = SMul(x0[0], x5[0]);
-                        x1 = Lane0(x3, x3[0] - x0[0]);
+                        x0 = Scalar(bounds[0]);
+                        x1 = Scalar(0.0f - x0[0]);
                         if (Jnb(x1[0], x4[0])) {
                             Count(kSideCulled);
                             break;
                         }
-                        x0 = Scalar(f(ebx + 0x64));
-                        x1 = x3;
+                        x0 = Scalar(bounds[1]);
                         x3 = Scalar(clip[1]);
-                        x0[0] = SMul(x0[0], x5[0]);
-                        x1[0] = x1[0] - x0[0];
+                        x1 = Scalar(0.0f - x0[0]);
                         if (Jnb(x1[0], x3[0])) {
                             Count(kSideCulled);
                             break;
                         }
-                        x0 = Scalar(f(ebx + 0x60));
-                        x0[0] = x0[0] + x7[0];  // x7: [0x295C74]
-                        x0[0] = SMul(x0[0], x5[0]);
+                        x0 = Scalar(bounds[2]);
                         if (Jnb(x4[0], x0[0])) {
                             Count(kSideCulled);
                             break;
                         }
-                        x0 = Scalar(f(ebx + 0x64));
-                        x0[0] = x0[0] + x7[0];  // x7: [0x295C74]
-                        x0[0] = SMul(x0[0], x5[0]);
+                        x0 = Scalar(bounds[3]);
                         if (Jnb(x3[0], x0[0])) {
                             Count(kSideCulled);
                             break;
@@ -469,7 +441,7 @@ static void ParticleBatch(X86Context& __restrict ctx, uint8_t* base) {
                         mf(0x94) = x0[0];
                         eax = s + 0x94;
                         mf(0xA0) = x1[0];
-                        x1 = VMul(Load4(base, ebx + 0x80), Splat(mf(0x94)));
+                        x1 = VMulS(Load4(base, ebx + 0x80), x0[0]);
                         x0 = Scalar(f(ebx + 0x70));
                         st(0x30, x1);  // the size
                         mf(0x4C) = x6[0];
@@ -488,8 +460,7 @@ static void ParticleBatch(X86Context& __restrict ctx, uint8_t* base) {
                         X86_MEM32(s - 60) = esi;
                         X86_MEM32(s - 64) = edi;
                         x0 = ld(0x70) - ld(0x80);
-                        x1 = Splat(F32(base, s - 4));
-                        x0 = VMul(x0, x1);
+                        x0 = VMulS(x0, x6[0]);
                         x0 = VAdd(x0, ld(0x80));
                         Store4(base, s - 48, x0);
                         st(0x110, x0);
