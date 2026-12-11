@@ -51,7 +51,7 @@ ls "$GEN"/x86_recomp.*.cpp "$GEN"/x86_func_mapping.cpp | xargs -P "$JOBS" -I{} s
 # host code: the headless build's sources with this renderer for the null one
 SRC="$(ls "$RT"/*/*.cpp | grep -Ev '/runtime/app/|/core/input.cpp|/gpu/(backend_common|d3d11|d3d12|render_thread|spirv|texturedumper|vulkan|vulkan_api).cpp|/audio/xaudio2.cpp|/xdk/(d3d8|dsound).cpp')
      $RT/app/game_files.cpp
-     $(ls "$REPO"/src/*/*.cpp | grep -Ev '/src/(app/game_code|audio/xaudio2|d3d/(backend_common|d3d11|d3d12)|common/(monitor|cursor|mouse_keyboard|gyro|focus_pause|menu|game_files)).cpp' |
+     $(ls "$REPO"/src/*/*.cpp | grep -Ev '/src/(app/game_code|audio/xaudio2|d3d/(backend_common|d3d11|d3d12|vulkan)|common/(monitor|cursor|mouse_keyboard|gyro|focus_pause|menu|game_files)).cpp' |
        { [ "$RTHREAD" = 1 ] && cat || grep -v /src/d3d/render_thread.cpp; })
      $H/app_headless.cpp $H/reference_renderer.cpp
      $(ls "$SW"/*.cpp) $(ls "$DK"/*.cpp)"

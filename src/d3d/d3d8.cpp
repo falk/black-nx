@@ -428,7 +428,7 @@ void CreateBuffers(const PresentParams& p) {
 void EnsureBackend(uint32_t w, uint32_t h) {
     if (g_backend) return;
 #ifdef _WIN32
-    app::Renderer renderer = gpu::Renderer(app::Get().renderer);
+    app::Renderer renderer = app::Get().renderer;
     // the threaded backend keeps the size for a renderer swapped in later
     g_backend = gpu::CreateThreadedBackend(gpu::CreateRenderer(renderer), renderer);
     if (g_backend->Init(w, h)) return;
