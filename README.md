@@ -85,7 +85,11 @@ The game files still need to be on the SD card. `-s` prints the game's log in yo
 | --- | --- |
 | `BLACK_PERF_DIAG=1` | Frame time, GPU time and fps log |
 | `BLACK_PROF=1` | Sampling profiler of the game thread, with function names |
+| `BLACK_PROF_TABLE=1` | Also stream cumulative instruction counts for `prof_report.py`. Large dumps interrupt sampling. |
+| `BLACK_PROF_SLOW=16.67` | Split sampled frames by game-thread CPU time in milliseconds (default 18) |
 | `BLACK_SKIP_FILMS=1` | End every film as it starts, except the menu backgrounds |
+
+For combat profiling, generate a matching symbol table with `python3 switch/tools/prof_sym.py out/switch-deko/black.elf out/switch-deko/black.sym` and place it beside the NRO in `sdmc:/switch/black/`. Use `BLACK_PROF=1 BLACK_PROF_SLOW=16.67 BLACK_PERF_DIAG=1`. Every ten seconds the profiler reports mean CPU time and estimated wall time per function for each group. Estimates include waits. Inclusive times overlap. Frames spanning multiple swaps or lasting 100 ms or more are excluded from these groups. Confirm FPS separately with sampling off.
 
 ### Tests
 

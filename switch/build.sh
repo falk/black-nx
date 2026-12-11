@@ -29,6 +29,7 @@ CLANG="clang++ --target=aarch64-none-elf -mcpu=cortex-a57 $COMMON -fno-math-errn
     -isystem $A64/aarch64-none-elf/include/c++/$GCCVER -isystem $A64/aarch64-none-elf/include/c++/$GCCVER/aarch64-none-elf
     -isystem $A64/aarch64-none-elf/include"
 GXX="$A64/bin/aarch64-none-elf-g++ -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft $COMMON -fexceptions"
+if [ "${PROF:-1}" = 0 ]; then GXX="$GXX -DBLACK_DISABLE_PROF"; fi
 HOSTINC="-I$REPO/src -I$RT -I$GEN -I$H -I$H/compat -I$SW -I$DK -I$NX/include -I$TOML -DXBE_RAW_VERTICES=1 -DXBE_RENDER_THREAD=$RTHREAD
     -DBLACK_DEKO3D -include $H/compat/windows.h -include $SW/black_compat.h"
 UAMINC="-I$UAM/src/source -I$UAM/src/mesa-imported"

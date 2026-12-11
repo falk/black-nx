@@ -105,12 +105,11 @@ using Map = std::unordered_map<uint32_t, uint32_t>;
 
 struct Counts {
     uint64_t samples = 0;
-    Map self, incl, pcs;
+    Map self, incl;
     void Clear() {
         samples = 0;
         self.clear();
         incl.clear();
-        pcs.clear();
     }
 };
 
@@ -119,6 +118,7 @@ struct Target {
     Handle handle;
     uint64_t stack_lo = 0, stack_hi = 0;
     Counts total, window, frame;  // the whole run, the last 10 s, the current frame (game thread)
+    Map pcs, copy_callers;
 };
 
 void StackOf(Target& t, uint64_t sp) {
@@ -131,15 +131,14 @@ void StackOf(Target& t, uint64_t sp) {
     }
 }
 
-void Count(Counts& c, uint32_t pc, uint32_t self, const uint32_t* funcs, int n) {
+void Count(Counts& c, uint32_t self, const uint32_t* funcs, int n) {
     c.samples++;
-    c.pcs[pc == kNone ? pc : pc & ~3u]++;
     c.self[self]++;
     for (int i = 0; i < n; i++) c.incl[funcs[i]]++;
 }
 
 // one sample of a thread: registers and return addresses while it is paused, counted after it runs again
-bool Sample(Target& t, bool per_frame) {
+bool Sample(Target& t, bool per_frame, bool stream) {
     if (R_FAILED(svcSetThreadActivity(t.handle, ThreadActivity_Paused))) return false;
     ThreadContext ctx;
     Result rc = svcGetThreadContext3(&ctx, t.handle);
@@ -163,6 +162,8 @@ bool Sample(Target& t, bool per_frame) {
     StackOf(t, ctx.sp);
     uint32_t pc = Off(addrs[0]);
     uint32_t self = FuncOf(pc);
+    if (self != kNone && self == Off(reinterpret_cast<uint64_t>(&std::memcpy)))
+        t.copy_callers[FuncOf(Off(ctx.lr - 4))]++;
     // inclusive: each function once per sample (a return address points after its call: one instruction back)
     uint32_t funcs[kFrames + 2];
     int nf = 0;
@@ -172,9 +173,12 @@ bool Sample(Target& t, bool per_frame) {
         if (std::find(funcs, funcs + nf, f) != funcs + nf) continue;
         funcs[nf++] = f;
     }
-    Count(t.total, pc, self, funcs, nf);
-    Count(t.window, pc, self, funcs, nf);
-    if (per_frame) Count(t.frame, pc, self, funcs, nf);
+    if (stream) {
+        Count(t.total, self, funcs, nf);
+        t.pcs[pc == kNone ? pc : pc & ~3u]++;
+    }
+    Count(t.window, self, funcs, nf);
+    if (per_frame) Count(t.frame, self, funcs, nf);
     return true;
 }
 
@@ -205,7 +209,7 @@ void WriteTable(std::vector<Target>& targets) {
         };
         stream('S', t.total.self);
         stream('I', t.total.incl);
-        stream('P', t.total.pcs);
+        stream('P', t.pcs);
     }
 }
 
@@ -214,17 +218,48 @@ uint64_t ThreadTicks(Handle h) {
     return R_SUCCEEDED(svcGetInfo(&v, InfoType_ThreadTickCount, h, UINT64_MAX)) ? v : 0;
 }
 
-float Pct(std::vector<float>& v, double p) {
+float Pct(const std::vector<float>& v, double p) {
     if (v.empty()) return 0;
-    std::sort(v.begin(), v.end());
     return v[std::min(v.size() - 1, size_t(p * double(v.size())))];
 }
+
+struct FrameGroup {
+    unsigned frames = 0;
+    double cpu_ms = 0;
+    std::unordered_map<uint32_t, double> self_ms, incl_ms;
+
+    void Add(const Counts& counts, float wall, float busy) {
+        ++frames;
+        cpu_ms += busy;
+        const double weight = double(wall) / counts.samples;
+        for (auto [addr, hits] : counts.self) self_ms[addr] += weight * hits;
+        for (auto [addr, hits] : counts.incl) incl_ms[addr] += weight * hits;
+    }
+
+    void Report(const char* label) const {
+        if (!frames) return;
+        LOGI("prof: %s %u frames, mean CPU %.2f ms", label, frames, cpu_ms / frames);
+        auto report = [&](const char* kind, const auto& values) {
+            std::vector<std::pair<uint32_t, double>> ranked(values.begin(), values.end());
+            const auto count = std::min<size_t>(20, ranked.size());
+            std::partial_sort(ranked.begin(), ranked.begin() + count, ranked.end(),
+                              [](auto& left, auto& right) { return left.second > right.second; });
+            for (size_t index = 0; index < count; ++index) {
+                const auto [addr, cost] = ranked[index];
+                LOGI("prof: %s %s est_wall_ms/frame=%.3f +%06X %s", label, kind, cost / frames, addr, NameOf(addr));
+            }
+        };
+        report("self", self_ms);
+        report("incl", incl_ms);
+    }
+};
 
 struct Frames {
     uint32_t last_swap = 0;
     uint64_t last_tick = 0, last_cpu = 0;
     std::vector<float> wall, cpu;
     int slow_logged = 0;
+    FrameGroup heavy, normal;
 };
 
 char g_mode = 0;  // '1' the game thread, '2' every guest thread; set before the thread starts
@@ -233,6 +268,8 @@ void Run(void*) {
     svcSleepThread(3'000'000'000ll);  // the log and the guest threads come up in main
     const char* mode = &g_mode;
     const bool all = *mode == '2';
+    const char* table = std::getenv("BLACK_PROF_TABLE");
+    const bool stream = table && *table == '1';
     const char* hz_env = std::getenv("BLACK_PROF_HZ");
     const int hz = hz_env ? std::max(50, std::min(4000, std::atoi(hz_env))) : 1000;
     const char* slow_env = std::getenv("BLACK_PROF_SLOW");
@@ -264,7 +301,7 @@ void Run(void*) {
         }
         Target* game = nullptr;
         for (Target& t : targets) {
-            Sample(t, t.id == 0x14);
+            Sample(t, t.id == 0x14, stream);
             if (t.id == 0x14) game = &t;
         }
         // the frame ends when the device's swap count moves (the Swap on the game thread)
@@ -272,12 +309,16 @@ void Run(void*) {
             uint32_t swap = kernel::R32(kSwapCount);
             if (swap != fr.last_swap) {
                 uint64_t cpu = ThreadTicks(game->handle);
-                if (fr.last_tick) {
+                if (fr.last_tick && swap - fr.last_swap == 1) {
                     float wall = float(double(now - fr.last_tick) * 1000.0 / double(freq));
                     float busy = float(double(cpu - fr.last_cpu) * 1000.0 / double(freq));
                     fr.wall.push_back(wall);
                     fr.cpu.push_back(busy);
-                    if ((wall > slow_ms || busy > slow_ms) && fr.slow_logged < 8 && game->frame.samples) {
+                    if (busy > 0 && wall < 100 && game->frame.samples) {
+                        auto& group = busy > slow_ms ? fr.heavy : fr.normal;
+                        group.Add(game->frame, wall, busy);
+                    }
+                    if (busy > slow_ms && fr.slow_logged < 8 && game->frame.samples) {
                         fr.slow_logged++;
                         LOGI("prof: slow frame %u: %.1f ms, game thread CPU %.1f ms, %llu samples", swap, wall, busy,
                              (unsigned long long)game->frame.samples);
@@ -292,6 +333,8 @@ void Run(void*) {
             }
         }
         if (now - last_dump > 10 * freq) {
+            std::sort(fr.wall.begin(), fr.wall.end());
+            std::sort(fr.cpu.begin(), fr.cpu.end());
             double secs = double(now - last_dump) / double(freq);
             LOGI("prof: %.0f s, %zu frames: wall ms p50 %.2f p90 %.2f p99 %.2f max %.2f | game thread CPU ms p50 %.2f p90 %.2f "
                  "p99 %.2f max %.2f",
@@ -311,15 +354,25 @@ void Run(void*) {
             fr.wall.clear();
             fr.cpu.clear();
             fr.slow_logged = 0;
+            fr.heavy.Report("heavy");
+            fr.normal.Report("normal");
+            fr.heavy = {};
+            fr.normal = {};
             for (Target& t : targets) {
                 if (!t.window.samples) continue;
                 LOGI("prof: thread %X, last %.0f s: %llu samples", t.id, secs,
                      (unsigned long long)t.window.samples);
                 Top("self", t.window.self, t.window.samples, 25);
+                if (!t.copy_callers.empty()) {
+                    Top("copy caller", t.copy_callers, t.window.samples, 8);
+                    t.copy_callers.clear();
+                }
                 Top("incl", t.window.incl, t.window.samples, 25);
                 t.window.Clear();
             }
-            WriteTable(targets);
+            if (stream) WriteTable(targets);
+            fr.last_tick = 0;
+            if (game) game->frame.Clear();
             last_dump = armGetSystemTick();
         }
         svcSleepThread(1'000'000'000ll / hz);
@@ -329,17 +382,21 @@ void Run(void*) {
 // BLACK_PROF=<mode> among the NAME=value arguments (argv is built before the constructors run), else the file
 // sdmc:/switch/black/prof_on holding the mode; no thread at all otherwise
 char ProfMode() {
-#if !defined(BLACK_PROF_BUILD) || defined(BLACK_ROI_BUILD)
+#if defined(BLACK_ROI_BUILD) || defined(BLACK_DISABLE_PROF)
     return 0;
 #else
     for (int i = 1; i < __system_argc; i++)
         if (__system_argv[i] && std::strncmp(__system_argv[i], "BLACK_PROF=", 11) == 0) return __system_argv[i][11];
+#ifdef BLACK_PROF_BUILD
     char m = 0;
     if (FILE* f = std::fopen("sdmc:/switch/black/prof_on", "r")) {
         m = char(std::fgetc(f));
         std::fclose(f);
     }
     return m;
+#else
+    return 0;
+#endif
 #endif
 }
 
