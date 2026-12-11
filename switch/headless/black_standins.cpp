@@ -106,7 +106,6 @@ void ReleaseCursor() {}
 void Keyboard(Pad&) {}
 bool TexturesKey(int) { return false; }
 bool TakeMouse(float&, float&, bool) { return false; }
-bool TakeGyro(float&, float&) { return false; }
 void Bind(size_t, int, int) {}
 void Unbind(size_t) {}
 bool TakeDeletePress() { return false; }

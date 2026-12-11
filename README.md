@@ -41,6 +41,18 @@ The game creates its shader cache, logs and emulated hard-disk saves under `sdmc
 | + / − | Start / Back |
 | Stick clicks, D-pad | The matching Xbox controls |
 
+### Motion controls
+
+Gyro is off by default. Hold both stick clicks, then tap a D-pad direction.
+
+| Direction | Action |
+|---|---|
+| Up | Cycle through always on, ZR only, and off |
+| Left / right | Decrease / increase sensitivity by 0.5× (default 2×, range 0.5–6×) |
+| Down | Reverse vertical motion relative to the game's invert setting |
+
+Changes are saved in `sdmc:/switch/black/motion.cfg`. Delete that file while the game is closed to reset. Handheld mode, the Pro Controller and paired Joy-Cons (right sensor) are supported.
+
 ## Building
 
 The game's code is translated from your own `default.xbe` at build time. This repository and the build tools contain no game code, so every build needs your copy of the game.

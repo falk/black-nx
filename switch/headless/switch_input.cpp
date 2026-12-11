@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <mutex>
 
+#include "motion.h"
 #include "app/app.h"
 #include "core/input.h"
 #include "core/log.h"
@@ -24,6 +25,7 @@ constexpr float kDeadZone = 0.12f;  // of full deflection
 
 std::mutex g_lock;
 bool g_init = false;
+Motion motion;
 PadState g_pads[4];
 Pad g_state[4];
 uint64_t g_read_tick = 0;
@@ -147,6 +149,15 @@ void Update() {
             LOGI("input: controller %d %s, styles %X", i + 1, g_state[i].connected ? "connected" : "disconnected",
                  unsigned(padGetStyleSet(&g_pads[i])));
     }
+    if (g_state[0].connected) {
+        const auto buttons = padGetButtons(&g_pads[0]);
+        motion.Controls(buttons, padGetStyleSet(&g_pads[0]));
+        if ((buttons & (HidNpadButton_StickL | HidNpadButton_StickR)) == (HidNpadButton_StickL | HidNpadButton_StickR))
+            g_state[0].buttons &= ~0xcf;
+    } else {
+        motion.Stop();
+        motion.previous = 0;
+    }
     if (g_state[0].connected && (g_pending || padGetStyleSet(&g_pads[0]) != g_vib_style)) SendMotors();
 }
 
@@ -156,6 +167,7 @@ void Init() {
     std::lock_guard lock(g_lock);
     if (g_init) return;
     g_init = true;
+    motion.Load();
     padConfigureInput(4, HidNpadStyleSet_NpadStandard);
     padInitialize(&g_pads[0], HidNpadIdType_No1, HidNpadIdType_Handheld);
     padInitialize(&g_pads[1], HidNpadIdType_No2);
@@ -164,6 +176,13 @@ void Init() {
     g_pending = true;
     Update();
     LOGI("input: HID pads, port 1 %s", g_state[0].connected ? "connected" : "waiting for a controller");
+}
+
+bool TakeGyro(float& yaw, float& pitch) {
+    std::lock_guard lock(g_lock);
+    if (!g_init || !motion.mode) return false;
+    Update();
+    return g_state[0].connected && motion.Read(padGetStyleSet(&g_pads[0]), padGetButtons(&g_pads[0]), yaw, pitch);
 }
 
 Pad Poll(int port) {

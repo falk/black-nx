@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 using u32=uint32_t; using u64=uint64_t; using Result=uint32_t;
@@ -33,3 +34,13 @@ inline u32 padGetStyleSet(const PadState* p){return hidmock::ports[p->port].styl
 inline HidAnalogStickState padGetStickPos(const PadState*,int){return {};}
 inline Result hidInitializeVibrationDevices(HidVibrationDeviceHandle*,int,HidNpadIdType,HidNpadStyleTag){++hidmock::initializations;return hidmock::fail?1:0;}
 inline Result hidSendVibrationValues(const HidVibrationDeviceHandle*,const HidVibrationValue* v,int n){hidmock::sends.emplace_back(v,v+n);return 0;}
+struct HidVector {float x,y,z;};
+struct HidSixAxisSensorHandle {};
+struct HidSixAxisSensorState {u64 delta_time,sampling_number; HidVector acceleration,angular_velocity;};
+constexpr int HidGyroscopeZeroDriftMode_Standard=1;
+namespace hidmock {inline HidSixAxisSensorState sample{};}
+inline Result hidGetSixAxisSensorHandles(HidSixAxisSensorHandle*,int,HidNpadIdType,HidNpadStyleTag){return 0;}
+inline Result hidStartSixAxisSensor(HidSixAxisSensorHandle){return 0;}
+inline Result hidStopSixAxisSensor(HidSixAxisSensorHandle){return 0;}
+inline Result hidSetGyroscopeZeroDriftMode(HidSixAxisSensorHandle,int){return 0;}
+inline size_t hidGetSixAxisSensorStates(HidSixAxisSensorHandle,HidSixAxisSensorState* out,int){*out=hidmock::sample;return 1;}
