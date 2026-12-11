@@ -128,6 +128,10 @@ struct HeaderCapture {
     uint64_t ring_pos_ = 0, header_copies_ = 0;
 """ + '\n'.join(function(s) for s in ['uint32_t Scratch(', 'uint32_t Header(']) + '\n};\n'
 source = (repo / 'switch/deko3d/deko3d_backend.cpp').read_text()
+text += '\n' + next(line for line in source.splitlines() if line.startswith('constexpr uint32_t kFrames ='))
+text += """
+struct Target { struct { uint64_t render; } img; };
+""" + function('bool TargetReady(') + '\n' + function('int LatestReadback(') + '\n'
 text += """
 #define LOG_FIRST(...) ((void)0)
 struct DekoBackend {

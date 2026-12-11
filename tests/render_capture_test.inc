@@ -1,5 +1,22 @@
 // Included after the capture methods extracted from render_thread.cpp.
 int main() {
+    {
+        Target color{{5}}, depth{{5}};
+        if (!TargetReady(nullptr, nullptr, 5) || !TargetReady(&color, &color, 5) ||
+            TargetReady(&color, &depth, 5) || TargetReady(&color, nullptr, 5) ||
+            TargetReady(nullptr, &depth, 5) || TargetReady(&color, &color, 6)) std::abort();
+        uint64_t frames[kFrames + 1]{};
+        if (LatestReadback(frames, 0, 0) != -1) std::abort();
+        frames[0] = 1;
+        if (LatestReadback(frames, 0, 1) != -1 || LatestReadback(frames, 1, kFrames + 1) != 0 ||
+            LatestReadback(frames, 1, kFrames + 2) != -1) std::abort();
+        frames[0] = 10;
+        frames[1] = 8;
+        frames[2] = 9;
+        if (LatestReadback(frames, 9, 10) != 2 || LatestReadback(frames, 10, 11) != 0 ||
+            LatestReadback(frames, 10, 13) != -1) std::abort();
+        std::puts("PASS target changes, feedback barriers and completed readback age across ring wrap");
+    }
     for (unsigned flags = 0; flags < 256; ++flags)
         if (ClearColorMask(flags) != flags / 16) std::abort();
     TextureDesc tex{};

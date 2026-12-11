@@ -677,6 +677,7 @@ private:
     Slot slots_[kFrames];
     uint64_t frame_ = 0;  // presents so far; the frame being recorded uses slot frame_ % kFrames
     std::atomic<uint64_t> done_through_{0};  // presents 0 .. done_through_ - 1 are drawn
+    std::atomic<uint64_t> presented_{0};  // frame_ for the title thread's late readbacks
     // WaitGpuFrame, from the title's thread: present n's fence, at n % 4 with n + 1 beside it
     std::mutex present_m_;
     DkFence present_fence_[4]{};
@@ -2054,6 +2055,10 @@ bool DekoBackend::DepthCopy(const State& s) {
     return true;
 }
 
+bool TargetReady(const Target* before, const Target* bound, uint64_t epoch) {
+    return before == bound && (!bound || bound->img.render == epoch);
+}
+
 void DekoBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
     auto t0 = Clock::now();
     perf_.draws++;
@@ -2086,11 +2091,17 @@ void DekoBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t c
     EnsureShaders(s, a, sh);
 
     Stage st;
+    Target* const rt = bound_rt_;
+    Target* const ds = bound_ds_;
     auto tb = Clock::now();
     for (int i = 0; i < 4; i++) BindTexture(s, i, st);
     perf_.bind += Ms(tb);
-    // a feedback copy or an upload may have changed the binding
-    if (!BindTargets(s)) return;
+    // Uploads can unbind a target. Feedback copies keep it bound but require
+    // a new render hazard check after the copy reads the image.
+    if (!TargetReady(rt, bound_rt_, clock_) || !TargetReady(ds, bound_ds_, clock_)) {
+        if (rt == bound_rt_ && ds == bound_ds_) BindRenderTargets(rt, ds);
+        else if (!BindTargets(s)) return;
+    }
     PixelKey pk = MakePixelKey(s, st.info);
     st.align_glow = IsGlowComposite(s, pk, st.desc[0], prim, count, bound_rt_ ? bound_rt_->gw : 0,
         bound_rt_ ? bound_rt_->gh : 0, guest_w_, guest_h_, st.rt[0]);
@@ -2324,17 +2335,27 @@ void DekoBackend::SyncLate(uint32_t data) {
     RecordLate(data);
 }
 
+// Slots store the recording frame plus one. Only the most recent ring of
+// frames can satisfy a lock after a gap in reads from this address.
+int LatestReadback(const uint64_t (&frames)[kFrames + 1], uint64_t done, uint64_t now) {
+    int best = -1;
+    for (int i = 0; i < int(kFrames + 1); ++i) {
+        const uint64_t stamp = frames[i];
+        if (!stamp || stamp > done || now - (stamp - 1) > kFrames + 1) continue;
+        if (best < 0 || stamp > frames[best]) best = i;
+    }
+    return best;
+}
+
 // the newest finished copy into guest memory; any thread (the title's, with the render thread)
 bool DekoBackend::DeliverLate(uint32_t data) {
     std::lock_guard lock(late_m_);
     auto it = late_.find(data);
     if (it == late_.end()) return false;
     Late& l = it->second;
-    uint64_t done = done_through_.load();
-    int best = -1;
-    for (int i = 0; i < int(kFrames + 1); i++)
-        if (l.buf[i] && l.frame[i] && l.frame[i] - 1 < done && (best < 0 || l.frame[i] > l.frame[best])) best = i;
-    if (best < 0) return false;
+    const uint64_t done = done_through_.load();
+    const int best = LatestReadback(l.frame, done, presented_.load());
+    if (best < 0 || !l.buf[best]) return false;
     if (l.frame[best] != l.delivered) {
         armDCacheFlush(l.buf[best].cpu, l.gw * l.gh * 4);
         uint32_t pitch = GuestPitch(l.gw);
@@ -2546,6 +2567,7 @@ void DekoBackend::Present(const Surface& front) {
         read_heap_.Free(out_mem);
     }
     frame_++;
+    presented_.store(frame_);
     auto now = Clock::now();
     intervals_.push_back(float(std::chrono::duration<double, std::milli>(now - last_present_t_).count()));
     last_present_t_ = now;
