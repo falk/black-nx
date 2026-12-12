@@ -46,10 +46,6 @@ inline float FromBits(uint32_t u) {
 }
 // the first three lanes summed as the x86 does it: lane 0 + lane 1 (shufps 0x09), then + lane 2 (shufps 0x42)
 inline float Dot3(f4 p) { return (p[0] + p[1]) + p[2]; }
-inline bool Overlap(uint32_t a, uint64_t an, uint32_t b, uint64_t bn) {
-    return uint64_t(a) < uint64_t(b) + bn && uint64_t(b) < uint64_t(a) + an;
-}
-
 // sub_0006E140: a box projected onto n axes (the box shape's vtable +0x98), cdecl
 //   stack  box: centre +0x00, axes +0x10/+0x20/+0x30, half extents +0x70/+0x74/+0x78; axes (16 bytes each); n;
 //          out (n pairs of floats)

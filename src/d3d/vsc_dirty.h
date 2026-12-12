@@ -20,6 +20,18 @@ constexpr uint32_t kDirtyPiece = 64;
 inline uint64_t g_vsc_dirty = ~0ull;  // State::vsc, by register / 4
 inline uint64_t g_rs_dirty = ~0ull;   // State::rs through State::tss, by 64 byte piece from the start of rs
 
+// Smaller ranges are written together or infrequently. Fixed-function
+// changes stay pending through clears and draws with a vertex program.
+enum StateChange : uint32_t {
+    kSimpleChanged = 1 << 0,
+    kPixelChanged = 1 << 1,
+    kViewChanged = 1 << 2,
+    kTransformsChanged = 1 << 3,
+    kLightingChanged = 1 << 4,
+};
+constexpr uint32_t kFixedChanges = kTransformsChanged | kLightingChanged;
+inline uint32_t g_state_changes = ~0u;
+
 inline void DirtyVsc(uint32_t reg, uint32_t count) {
     if (!count || reg >= kVscRegisters) return;
     const uint32_t last = count >= kVscRegisters - reg ? kVscRegisters - 1 : reg + count - 1;

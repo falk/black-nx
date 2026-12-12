@@ -1,5 +1,98 @@
 // Included after the capture methods extracted from render_thread.cpp.
+#include <span>
+
+// Also support --source builds that clear the vector after each batch.
+static void ResetBytes(auto& b) {
+    if constexpr (requires { b.used; }) b.used = 0;
+    else b.bytes.clear();
+}
+static std::span<const uint8_t> Payload(const auto& b) {
+    if constexpr (requires { b.used; }) {
+        if (b.used > b.bytes.size()) std::abort();
+        return {b.bytes.data(), b.used};
+    } else return b.bytes;
+}
+
+// Keep a full scan alongside the production path. A clear must leave
+// fixed-function changes pending until the next draw that uses them.
+static void CheckDraws() {
+    HeaderCapture fast, full;
+    full.mask_ = false;
+    State& draw = g_state;
+    draw.vs = std::make_shared<VertexShader>();
+    draw.vs->program.resize(4);
+    draw.rt.header = 0x180000;
+    draw.zs.header = 0x180020;
+    draw.streams[0] = {0x180040, 32};
+    draw.textures[0] = 0x180060;
+    std::mt19937 rng(28016);
+    for (unsigned i = 0; i < 4096; ++i) {
+        const bool drawing = i % 11 != 0;
+        draw.vs_handle = (i / 6) & 1;
+        if (i % 71 == 0) draw.ps = std::make_shared<PixelShader>();
+        if (i % 3 == 0) {
+            const unsigned reg = rng() % draw.vsc.size();
+            draw.vsc[reg][0] += 1;
+            d3d::DirtyVsc(reg, 1);
+        }
+        if (i % 5 == 0) {
+            auto& field = draw.tss[rng() % 4][rng() % 32];
+            field ^= 1;
+            d3d::DirtyBytes(d3d::g_rs_dirty, draw.rs.data(), &field, sizeof(field));
+        }
+        if (i % 7 == 0) draw.textures[1] = 0x180080 + (rng() % 64) * 32;
+        if (i % 13 == 0) guest[draw.textures[0] + 4] ^= 1;
+        if (i % 17 == 0) draw.streams[15].vb ^= 0x1800A0;
+        if (i % 23 == 0) draw.palettes[2] ^= 0x1800C0;
+        const uint32_t data = 0x8000;
+        WriteFloat(data, float(i % 255) / 255);
+        const uint32_t transform[] = {6, data}, pixel[] = {i % 16, data, 1}, scissors[] = {8, 0, data};
+        if (i % 29 == 0) D3DDevice_SetTransform(transform);
+        if (i % 31 == 0) D3DDevice_SetPixelShaderConstant(pixel);
+        if (i % 37 == 0) {
+            draw.viewport.w += 1;
+            UpdateViewportConstants();
+        }
+        if (i % 41 == 0) D3DDevice_SetScissors(scissors);
+        if (i % 43 == 0) SetSimple(kMAlphaTestEnable, i & 1);
+        if (i % 47 == 0) D3DDevice_SetMaterial(&data);
+        for (auto* capture : {&fast, &full}) {
+            auto& b = capture->batch;
+            b.id = 1 + i / 32;
+            ResetBytes(b); b.cmds.clear(); b.vs.clear(); b.ps.clear();
+            capture->SendState(draw, drawing);
+        }
+        const auto& a = fast.batch;
+        const auto& b = full.batch;
+        if (!std::ranges::equal(Payload(a), Payload(b)) || a.vs != b.vs || a.ps != b.ps || a.cmds.size() != b.cmds.size() ||
+            fast.header_copies_ != full.header_copies_ || fast.ring_pos_ != full.ring_pos_) std::abort();
+        if (!a.cmds.empty()) {
+            const auto& x = a.cmds.front();
+            const auto& y = b.cmds.front();
+            if (x.op != y.op || x.vs != y.vs || x.ps != y.ps || x.data != y.data || x.size != y.size)
+                std::abort();
+        }
+    }
+    // Deliberately omit the change flags. Check mode must still send missed
+    // writes, including the last partial piece and deferred fixed state.
+    fast.check_ = true;
+    draw.vs_handle = 0;
+    fast.SendState(draw, true);
+    if (fast.check_bad_) std::abort();
+    draw.tss[3][31] ^= 1;
+    draw.simple[kMAlphaTestEnable >> 2] ^= 1;
+    draw.transforms[2][0] += 1;
+    fast.SendState(draw, false);
+    if (fast.sent_.simple != draw.simple || fast.sent_.tss != draw.tss ||
+        fast.sent_.transforms[2] == draw.transforms[2]) std::abort();
+    fast.SendState(draw, true);
+    if (fast.sent_.transforms[2] != draw.transforms[2]) std::abort();
+    g_state = {};
+    std::puts("PASS 4096 draw and clear captures against full scans, including shader and resource changes");
+}
+
 int main() {
+    CheckDraws();
     {
         Target color{{5}}, depth{{5}};
         if (!TargetReady(nullptr, nullptr, 5) || !TargetReady(&color, &color, 5) ||
@@ -160,11 +253,11 @@ int main() {
                 now[r.off + pos] ^= 1;
                 bits |= 1ull << (pos / 64);
             }
-            masked.batch.bytes.clear();
-            reference.batch.bytes.clear();
+            ResetBytes(masked.batch);
+            ResetBytes(reference.batch);
             masked.SendMasked(now, r, bits, 48);
             reference.SendRange(now, r);
-            if (bits || masked.batch.bytes != reference.batch.bytes) std::abort();
+            if (bits || !std::ranges::equal(Payload(masked.batch), Payload(reference.batch))) std::abort();
         }
         masked.check_ = true;
         now[r.off] ^= 1;
@@ -177,7 +270,7 @@ int main() {
         for (uint64_t pattern : {0ull, 0x800000000003ull, 0xffffffffffffull}) {
             auto start = std::chrono::steady_clock::now();
             for (unsigned i = 0; i < 500000; ++i) {
-                masked.batch.bytes.clear();
+                ResetBytes(masked.batch);
                 uint64_t bits = pattern;
                 masked.SendMasked(now, r, bits, 48);
             }
@@ -202,9 +295,9 @@ int main() {
             auto r = ranges[rng() % ranges.size()];
             reinterpret_cast<uint8_t*>(&current)[r.off + rng() % r.len] = uint8_t(rng());
         }
-        c.batch.bytes.clear();
+        ResetBytes(c.batch);
         for (const auto& r : ranges) c.SendRange(reinterpret_cast<const uint8_t*>(&current), r);
-        const auto& bytes = c.batch.bytes;
+        const auto bytes = Payload(c.batch);
         for (size_t at = 0; at < bytes.size();) {
             if (bytes.size() - at < 8) std::abort();
             uint32_t h[2]; std::memcpy(h, bytes.data() + at, 8); at += 8;
@@ -214,15 +307,16 @@ int main() {
         for (auto r : ranges)
             if (std::memcmp(reinterpret_cast<uint8_t*>(&current) + r.off,
                             reinterpret_cast<uint8_t*>(&replay) + r.off, r.len)) std::abort();
-        const size_t recorded = c.batch.bytes.size();
+        const size_t recorded = Payload(c.batch).size();
         for (const auto& r : ranges) c.SendRange(reinterpret_cast<const uint8_t*>(&current), r);
-        if (c.batch.bytes.size() != recorded) std::abort();
+        if (Payload(c.batch).size() != recorded) std::abort();
         for (auto& v : payload) v = uint8_t(rng());
         const size_t n = t % payload.size();
         const uint32_t at = c.Put(payload.data(), n);
-        if ((at & 3) || std::memcmp(c.batch.bytes.data() + at, payload.data(), n)) std::abort();
+        if ((at & 3) || (n && std::memcmp(c.batch.bytes.data() + at, payload.data(), n))) std::abort();
         const uint32_t next = c.Put(payload.data(), 16);
-        if (next != ((at + n + 3) & ~size_t(3)) || c.batch.bytes.size() != next + 16 ||
+        for (size_t j = at + n; j < next; ++j) if (Payload(c.batch)[j]) std::abort();
+        if (next != ((at + n + 3) & ~size_t(3)) || Payload(c.batch).size() != next + 16 ||
             std::memcmp(c.batch.bytes.data() + next, payload.data(), 16) ||
             std::memcmp(c.batch.bytes.data() + at, payload.data(), n)) std::abort();
     }
@@ -322,7 +416,7 @@ int main() {
         auto start = std::chrono::steady_clock::now();
         constexpr unsigned count = 50000;
         for (unsigned i = 0; i < count; ++i) {
-            c.batch.bytes.clear();
+            ResetBytes(c.batch);
             for (unsigned j = 0; j < density; ++j) current.vsc[j][0] = float(i);
             for (const auto& r : ranges) c.SendRange(reinterpret_cast<const uint8_t*>(&current), r);
         }

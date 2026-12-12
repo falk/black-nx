@@ -31,9 +31,6 @@ PathCounts g_quad_paths{{}, {"native", "first call", "operands-in-frame"}};
 PathCounts g_spin_paths{{}, {"native", "first call", "operands-in-frame"}};
 #endif
 
-inline bool Overlap(uint32_t a, uint64_t an, uint32_t b, uint64_t bn) {
-    return uint64_t(a) < uint64_t(b) + bn && uint64_t(b) < uint64_t(a) + an;
-}
 inline f4 Xor(f4 a, f4 b) {
     uint32_t x[4], y[4];
     std::memcpy(x, &a, 16);

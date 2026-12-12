@@ -29,9 +29,6 @@ PathCounts g_mulvec_paths{{}, {"vectors", "none"}};
 
 inline void StF(uint8_t* p, float f) { std::memcpy(p, &f, 4); }
 inline void StU(uint8_t* p, uint32_t u) { std::memcpy(p, &u, 4); }
-inline bool Overlap(uint32_t a, uint64_t an, uint32_t b, uint64_t bn) {
-    return uint64_t(a) < uint64_t(b) + bn && uint64_t(b) < uint64_t(a) + an;
-}
 inline f4 Bcast(f4 v, int i) { return Splat(v[i]); }
 
 // rows of a * b, a's rows read as three scalars (movss, shufps 0) times b's first three rows, + b's fourth row in

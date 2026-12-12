@@ -307,6 +307,7 @@ constexpr uint32_t kViewportScale = 58;
 constexpr uint32_t kViewportOffset = 59;
 
 void UpdateViewportConstants() {
+    g_state_changes |= kViewChanged;
     auto& v = g_state.viewport;
     g_state.zscale = ZScale(g_state.zs);
     float hw = v.w * 0.5f;
@@ -317,6 +318,13 @@ void UpdateViewportConstants() {
     float y = v.y + g_state.ss_offset_y + hh;
     g_state.vsc[kViewportOffset] = {x, y, v.min_z * g_state.zscale, 0};
     DirtyVsc(kViewportScale, 2);
+}
+
+void SetSimple(uint32_t method, uint32_t value) {
+    auto& field = g_state.simple[method >> 2];
+    if (field == value) return;
+    field = value;
+    g_state_changes |= kSimpleChanged;
 }
 
 void SetComplex(uint32_t rs, uint32_t v) {
@@ -485,6 +493,7 @@ HLE_STDCALL(Direct3D_CreateDevice, 6) {
     EnsureBackend(p.width, p.height);
     g_state = gpu::State{};
     g_vsc_dirty = g_rs_dirty = ~0ull;  // everything changed
+    g_state_changes = ~0u;
     g_state.viewport = {0, 0, p.width, p.height, 0.0f, 1.0f};
     ApplyDeviceTargets();
     g_state.rt = SurfaceOf(g_buffers[1]);
@@ -765,6 +774,7 @@ HLE_STDCALL(D3DDevice_SetViewport, 1) {
 
 HLE_STDCALL(D3DDevice_SetScissors, 3) {
     std::lock_guard lock(g_lock);
+    g_state_changes |= kViewChanged;
     g_state.scissor_count = std::min<uint32_t>(a[0], 8);
     for (uint32_t i = 0; i < g_state.scissor_count * 4; i++) g_state.scissors[i] = R32(a[2] + i * 4);
     return 0;
@@ -784,9 +794,7 @@ HLE_STDCALL(D3DDevice_SetScreenSpaceOffset, 2) {
 // render states
 
 HLE_FASTCALL(D3DDevice_SetRenderState_Simple, 0) {
-    uint32_t method = a[0] & 0x1FFC;
-    uint32_t value = a[1];
-    g_state.simple[method >> 2] = value;
+    SetSimple(a[0] & 0x1FFC, a[1]);
     return 0;
 }
 
@@ -795,7 +803,7 @@ HLE_STDCALL(D3DDevice_SetRenderStateNotInline, 2) {
     uint32_t v = a[1];
     if (rs < gpu::kRsDeferredFirst) {
         uint32_t method = R32(kSimpleEncode + rs * 4) & 0x1FFC;
-        g_state.simple[method >> 2] = v;
+        SetSimple(method, v);
     } else if (rs < gpu::kRsMax) {
         SetComplex(rs, v);
     }
@@ -889,11 +897,13 @@ HLE_STDCALL(D3DDevice_SetTransform, 2) {
     std::memcpy(HostPtr(kDevice + kDevTransforms + t * 64), HostPtr(a[1]), 64);
     uint32_t pc = D3D8TransformType(t);
     std::memcpy(g_state.transforms[pc].data(), HostPtr(a[1]), 64);
+    g_state_changes |= kTransformsChanged;
     return 0;
 }
 
 HLE_STDCALL(D3DDevice_SetMaterial, 1) {
     std::memcpy(g_state.material.data(), HostPtr(a[0]), 17 * 4);
+    g_state_changes |= kLightingChanged;
     return 0;
 }
 
@@ -904,6 +914,7 @@ HLE_WRAP(D3DDevice_SetLight, 2) {
     if (i < 8 && l) {
         std::lock_guard lock(g_lock);
         std::memcpy(g_state.lights[i].data(), HostPtr(l), 26 * 4);
+        g_state_changes |= kLightingChanged;
     }
 }
 HLE_WRAP(D3DDevice_LightEnable, 2) {
@@ -1152,6 +1163,7 @@ HLE_STDCALL(D3DDevice_SetPixelShader, 1) {
     }
     // the definition loads the combiner state like the XDK pushes it
     const uint32_t* d = g_state.ps->def;
+    g_state_changes |= kSimpleChanged;
     auto put = [&](uint32_t method, uint32_t v) { g_state.simple[method >> 2] = v; };
     for (int i = 0; i < 8; i++) {
         put(gpu::kMPsAlphaInputs + i * 4, d[0 + i]);
@@ -1182,6 +1194,7 @@ HLE_STDCALL(D3DDevice_SetPixelShaderConstant, 3) {
         std::memcpy(g_state.psc[reg + i].data(), HostPtr(src + i * 16), 16);
     }
     gpu::ApplyPixelConstants(g_state, reg, n);
+    g_state_changes |= kPixelChanged | kSimpleChanged;
     return 0;
 }
 
@@ -1557,7 +1570,7 @@ HLE_STDCALL(D3DDevice_EndPush, 1) {
             if (m == kMInlineArray) {
                 if (prim) vertices.push_back(v);
             } else if (m != kMBeginEnd) {
-                if (m >> 2 < g_state.simple.size()) g_state.simple[m >> 2] = v;
+                if (m >> 2 < g_state.simple.size()) SetSimple(m, v);
             } else if (v) {
                 prim = v;
                 vertices.clear();

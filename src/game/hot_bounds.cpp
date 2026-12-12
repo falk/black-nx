@@ -27,9 +27,6 @@ namespace {
 PathCounts g_bounds_paths{{}, {"box rows", "times a matrix", "operands-in-frame"}};
 #endif
 
-inline bool Overlap(uint32_t a, uint64_t an, uint32_t b, uint64_t bn) {
-    return uint64_t(a) < uint64_t(b) + bn && uint64_t(b) < uint64_t(a) + an;
-}
 inline f4 And(f4 a, uint32_t mask) {
     uint32_t x[4];
     std::memcpy(x, &a, 16);

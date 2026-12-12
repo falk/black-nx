@@ -21,8 +21,15 @@ namespace hot {
 
 typedef float f4 __attribute__((vector_size(16)));  // SSE on x86, NEON on ARM, with clang and GCC
 
+// Widen the endpoints so a guest range ending at 4 GiB does not wrap.
+inline bool Overlap(uint32_t a, uint64_t an, uint32_t b, uint64_t bn) {
+    return uint64_t(a) < uint64_t(b) + bn && uint64_t(b) < uint64_t(a) + an;
+}
+
 inline f4 Splat(float f) { return f4{f, f, f, f}; }
 inline float F32(uint8_t* base, uint32_t va) { return X86_MEMF32(va); }
+// Signed byte offset within an already translated guest stack or buffer.
+inline x86_u32u& Word(uint8_t* p, int off) { return *reinterpret_cast<x86_u32u*>(p + off); }
 inline uint32_t Bits(float f) {
     uint32_t u;
     std::memcpy(&u, &f, 4);

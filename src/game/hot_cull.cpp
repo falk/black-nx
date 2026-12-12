@@ -32,9 +32,6 @@ inline float LdF(const uint8_t* p) {
     std::memcpy(&f, p, 4);
     return f;
 }
-inline bool Overlap(uint32_t a, uint64_t an, uint32_t b, uint64_t bn) {
-    return uint64_t(a) < uint64_t(b) + bn && uint64_t(b) < uint64_t(a) + an;
-}
 
 // the epilogue every way out shares: pop edi, mov esp, ebp, pop ebp, ret
 inline void Leave(X86Context& __restrict ctx, uint8_t* fp, uint32_t e, uint32_t edi, uint32_t ebp) {

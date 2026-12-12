@@ -80,6 +80,7 @@ inline void Count(Path) {}
 #ifdef BLACK_VERIFY_HOT
 X86_EXTERN_FUNC(sub_0015BF30);  // the verify wrapper below
 #endif
+X86_EXTERN_FUNC(__imp__sub_0015BF30);
 X86_EXTERN_FUNC(sub_0002AC00);
 X86_EXTERN_FUNC(sub_0015D320);
 
@@ -93,131 +94,91 @@ X86_EXTERN_FUNC(sub_0015D320);
 //          particle[0x24] * (v[0x30] * corner) . v[0x00]) * [0x295CB4]. The 12 bytes after each are left alone.
 // The corners are built in one 16-byte slot whose w is never written: it is read from there.
 static void RotatingQuad(X86Context& __restrict ctx, uint8_t* base) {
-    const uint32_t e = ctx.esp, ebp = e - 4;
-    const uint32_t s = (ebp & ~15u) - 0xD4 - 12;  // esp after the alignment, sub esp, 0xD4 and three pushes
-    auto mf = [&](uint32_t off) -> x86_f32u& { return X86_MEMF32(s + off); };
-    auto m32 = [&](uint32_t off) -> x86_u32u& { return X86_MEM32(s + off); };
-    auto ld = [&](uint32_t off) { return Load4(base, s + off); };
-    auto st = [&](uint32_t off, f4 v) { Store4(base, s + off, v); };
-
-    X86_MEM32(ebp) = ctx.ebp;
-    const uint32_t view = X86_MEM32(ebp + 8), particle = X86_MEM32(ebp + 0xC);
-    f4 x0 = Scalar(F32(base, view + 0x98));
-    f4 x2 = Scalar(F32(base, ebp + 0x14));  // age
-    f4 x1 = Scalar(F32(base, particle + 0x1C));
-    m32(8) = ctx.ebx;
-    m32(4) = ctx.esi;
-    m32(0) = ctx.edi;
-    mf(0x1C) = x0[0];
-    mf(0x3C) = x2[0];
-    mf(0x18) = sse_min(x2[0], x0[0]);  // lo
-    m32(0x3C) = X86_MEM32(view + 0x98);
-    mf(0x1C) = x2[0];
-    mf(0x14) = sse_max(x2[0], F32(base, view + 0x98));  // hi
-    x0 = Scalar(mf(0x18));
-    x2 = Scalar(F32(base, view + 0x9C));
-    f4 x3 = Scalar(SMul(F32(base, view + 0x94), mf(0x14)));
-    x2[0] = SMul(x2[0], x0[0]);
-    x2[0] = SMul(x2[0], x0[0]);
-    x2[0] = SAdd(x2[0], x3[0]);
-    x3 = Scalar(SMul(F32(base, view + 0x90), x0[0]));
-    x2[0] = SAdd(x2[0], x3[0]);
-    x2[0] = SAdd(x2[0], F32(base, view + 0xA0));
-    x2[0] = SMul(x2[0], x1[0]);
-    x2[0] = SAdd(x2[0], F32(base, 0x2F81B0));  // the angle
-    mf(0x1C) = x2[0];
-
-    // fld, fsin, fstp, fld, fcos, fstp: the slot below the top holds the cosine afterwards, C2 cleared
-    const double angle = double(mf(0x1C));
-    const SinCos rotation = ParticleSinCos(angle);
-    mf(0x14) = float(rotation.sine);
-    const double cosine = rotation.cosine;
-    mf(0x18) = float(cosine);
-    ctx.st[(ctx.top - 1) & 7] = cosine;
-    ctx.fsw &= ~0x400;
-
-    x1 = Scalar(mf(0x18));  // cos
-    x2 = Zero();
-    f4 x5 = Scalar(mf(0x14));  // sin
-    x3 = Scalar(F32(base, kOne));
-    const uint32_t size = X86_MEM32(ebp + 0x20);
-    const float cosAngle = x1[0], sinAngle = x5[0], one = x3[0], scratchW = mf(0x2C);
-    const float negSin = 0.0f - sinAngle, negCos = 0.0f - cosAngle;
-    st(0xA0, f4{negSin, cosAngle, one, scratchW});
-    st(0xB0, f4{cosAngle, sinAngle, one, scratchW});
-    st(0x20, f4{negSin, negSin, one, scratchW});
-    const f4 extent = Load4(base, size);
-    st(0xD0, f4{negCos, negSin, one, scratchW});
-    st(0xC0, f4{sinAngle, negCos, one, scratchW});
-    f4 x4;
-    f4 x6 = VMul(extent, f4{negSin, cosAngle, 0, scratchW});
-    x0 = VMul(extent, f4{cosAngle, sinAngle, 0, scratchW});
-    st(0x40, x6);  // corner 0 = size * (-sin, cos, 0, w)
-    st(0x50, x0);  // corner 1 = size * (cos, sin, 0, w)
-    // corners 2 and 3: the first two negated (xorps with the sign bit)
-    const f4 sign = Splat(-0.0f);
-    typedef uint32_t u4 __attribute__((vector_size(16)));
-    st(0x60, f4(u4(sign) ^ u4(x6)));
-    x0 = f4(u4(sign) ^ u4(x0));
-    st(0x20, x0);
-    st(0x70, x0);
-    // the slots at 0x14 and 0x18 end with the colour scale and the second end of the colour lerp
-    m32(0x14) = X86_MEM32(0x295CB4);
-    m32(0x18) = view + 0x20;
-    m32(0x3C) = view + 0x10;
-    x0 = Scalar(F32(base, 0x295CB4));
-    x5 = Splat(x0[0]);
-
-    uint32_t eax = view, ecx = particle, edx = (X86_MEM32(ebp + 0x10) << 5) + kVertices + 8;
-    for (uint32_t i = 0; i < 0x40; i += 0x10) {
-        if (i) {
-            eax = X86_MEM32(ebp + 8);
-            ecx = X86_MEM32(ebp + 0xC);
-        }
-        x1 = VAdd(ld(0x40 + i), Load4(base, X86_MEM32(ebp + 0x1C)));  // + the screen position
-        x0 = Load4(base, eax + 0x30);
-        st(0x40 + i, x1);
-        x1 = VMul(ld(0xA0 + i), x0);
-        st(0xA0 + i, x1);
-        const f4 product = VMul(x1, Load4(base, eax));
-        const float dot = SAdd(AddPair(product), product[2]);
-        mf(0x1C) = dot;
-        x0 = Scalar(SMul(F32(base, ecx + 0x24), dot));
-        x0[0] = SAdd(x0[0], F32(base, ecx + 0x20));
-        x4 = Load4(base, X86_MEM32(ebp + 0x18));  // the colour
-        mf(0x14) = x0[0];
-        const uint32_t lo = m32(0x3C), hi = m32(0x18);
-        x0 = Load4(base, hi) - Load4(base, lo);
-        x1 = Splat(mf(0x14));
-        x0 = VMul(x0, x1);
-        x0 = VAdd(x0, Load4(base, lo));
-        st(0x90, x0);
-        x4 = VMul(x4, x0);
-        x4 = x4 * x5;  // x5: [0x295CB4] in every lane
-        st(0x20, x4);
-        st(0x80, Shuf<0x9C>(x4, x4));
-        x0 = Scalar(x4[2]);
-        X86_MEM32(edx + 8) = PackColour(x4);
-        X86_MEM32(edx - 8) = m32(0x40 + i);
-        X86_MEM32(edx - 4) = m32(0x44 + i);
-        X86_MEM32(edx) = m32(0x48 + i);
-        X86_MEMF32(edx + 4) = x3[0];
-        eax = m32(0x44 + i);
-        ecx = m32(0x48 + i);
-        edx += 0x20;
+    const uint32_t e = ctx.esp, s = ((e - 4) & ~15u) - 0xE0;
+    uint8_t* args = base + e;
+    const uint32_t view = Word(args, 4), particle = Word(args, 8);
+    const uint32_t out = kVertices + (Word(args, 12) << 5);
+    const uint32_t colour = Word(args, 20), centre = Word(args, 24), size = Word(args, 28);
+    // The guest reloads inputs between vertex stores. Keep that ordering if
+    // any input can change while building this quad.
+    auto aliases = [&](uint32_t p, uint32_t n) {
+        return Overlap(p, n, s, e - s) || Overlap(p, n, out, 0x80);
+    };
+    if (Overlap(out, 0x80, s, e + 32 - s) || aliases(view, 0xA4) || aliases(particle + 0x1C, 12) ||
+        aliases(colour, 16) || aliases(centre, 16) || aliases(size, 16)) {
+        __imp__sub_0015BF30(ctx, base);
+        return;
     }
 
-    // ebx, esi, edi and ebp come back as they were
-    ctx.eax = eax;
-    ctx.ecx = ecx;
-    ctx.edx = edx;
-    PutXmm(ctx.xmm[0], x0);
-    PutXmm(ctx.xmm[1], x1);
-    PutXmm(ctx.xmm[2], x2);
-    PutXmm(ctx.xmm[3], x3);
-    PutXmm(ctx.xmm[4], x4);
-    PutXmm(ctx.xmm[5], x5);
-    PutXmm(ctx.xmm[6], x6);
+    uint8_t* v = base + view;
+    const float age = F32(args, 16), key = F32(v, 0x98);
+    const float lo = sse_min(age, key), hi = sse_max(age, key);
+    float angle = SMul(SMul(F32(v, 0x9C), lo), lo);
+    angle = SAdd(angle, SMul(F32(v, 0x94), hi));
+    angle = SAdd(angle, SMul(F32(v, 0x90), lo));
+    angle = SAdd(angle, F32(v, 0xA0));
+    angle = SAdd(SMul(angle, F32(base, particle + 0x1C)), F32(base, 0x2F81B0));
+    const SinCos rotation = ParticleSinCos(double(angle));
+    ctx.st[(ctx.top - 1) & 7] = rotation.cosine;
+    ctx.fsw &= ~0x400;
+
+    const float sinAngle = float(rotation.sine), cosAngle = float(rotation.cosine);
+    const float negSin = 0.0f - sinAngle, negCos = 0.0f - cosAngle;
+    const float one = F32(base, kOne), scale = F32(base, 0x295CB4), w = F32(base, s + 0x2C);
+    const f4 extent = Load4(base, size), origin = Load4(base, centre);
+    const f4 a = VMul(extent, f4{negSin, cosAngle, 0, w});
+    const f4 b = VMul(extent, f4{cosAngle, sinAngle, 0, w});
+    const f4 tint = Load4(base, colour), light = Load4(v, 0x30), axis = Load4(v, 0);
+    const f4 start = Load4(v, 0x10), delta = VSub(Load4(v, 0x20), start);
+    const float bias = F32(base, particle + 0x20), gain = F32(base, particle + 0x24);
+
+    // All four positions and lit corners survive on the guest stack, but
+    // only the last corner's interpolation and colour survive the loop.
+    uint8_t* frame = base + s;
+    uint8_t* vertices = base + out;
+    f4 pos, lerp, rgba;
+    float dot, t;
+    auto emit = [&](unsigned i, f4 corner, f4 basis) {
+        pos = VAdd(corner, origin);
+        const f4 lit = VMul(basis, light);
+        const f4 product = VMul(lit, axis);
+        dot = SAdd(AddPair(product), product[2]);
+        t = SAdd(SMul(gain, dot), bias);
+        lerp = VAdd(VMulS(delta, t), start);
+        rgba = VMulS(VMul(tint, lerp), scale);
+        Store4(frame, 0x40 + i * 16, pos);
+        Store4(frame, 0xA0 + i * 16, lit);
+        Store4(vertices, i * 32, f4{pos[0], pos[1], pos[2], one});
+        Word(vertices, i * 32 + 16) = PackColour(rgba);
+    };
+    emit(0, a, f4{negSin, cosAngle, one, w});
+    emit(1, b, f4{cosAngle, sinAngle, one, w});
+    // The opposite positions flip sign bits, including signed zero. Lighting
+    // instead uses 0 - cos and 0 - sin, as in the original SSE instructions.
+    emit(2, -a, f4{sinAngle, negCos, one, w});
+    emit(3, -b, f4{negCos, negSin, one, w});
+
+    Word(args, -4) = ctx.ebp;
+    Word(frame, 8) = ctx.ebx;
+    Word(frame, 4) = ctx.esi;
+    Word(frame, 0) = ctx.edi;
+    Word(frame, 0x14) = Bits(t);
+    Word(frame, 0x18) = view + 0x20;
+    Word(frame, 0x1C) = Bits(dot);
+    Store4(frame, 0x20, rgba);
+    Word(frame, 0x3C) = view + 0x10;
+    Store4(frame, 0x80, Shuf<0x9C>(rgba, rgba));
+    Store4(frame, 0x90, lerp);
+    ctx.eax = Bits(pos[1]);
+    ctx.ecx = Bits(pos[2]);
+    ctx.edx = out + 0x88;
+    PutXmm(ctx.xmm[0], Scalar(rgba[2]));
+    PutXmm(ctx.xmm[1], Splat(t));
+    PutXmm(ctx.xmm[2], Zero());
+    PutXmm(ctx.xmm[3], Scalar(one));
+    PutXmm(ctx.xmm[4], rgba);
+    PutXmm(ctx.xmm[5], Splat(scale));
+    PutXmm(ctx.xmm[6], a);
     ctx.esp = e + 4;
 }
 
@@ -243,11 +204,12 @@ static void RotatingQuad(X86Context& __restrict ctx, uint8_t* base) {
 static void ParticleBatch(X86Context& __restrict ctx, uint8_t* base) {
     const uint32_t e = ctx.esp, ebp = e - 4;
     const uint32_t s = (ebp & ~15u) - 0x114 - 12;  // esp after the alignment, sub esp, 0x114 and three pushes
-    auto mf = [&](uint32_t off) -> x86_f32u& { return X86_MEMF32(s + off); };
-    auto m32 = [&](uint32_t off) -> x86_u32u& { return X86_MEM32(s + off); };
-    auto ld = [&](uint32_t off) { return Load4(base, s + off); };
-    auto st = [&](uint32_t off, f4 v) { Store4(base, s + off, v); };
-    auto f = [&](uint32_t va) { return X86_MEMF32(va); };
+    // Translate the frame once. This lets ARM use fixed displacements and
+    // paired stores for adjacent slots, including the outgoing arguments.
+    uint8_t* frame = base + s;
+    auto mf = [&](int off) -> x86_f32u& { return *reinterpret_cast<x86_f32u*>(frame + off); };
+    auto m32 = [&](int off) -> x86_u32u& { return Word(frame, off); };
+    auto st = [&](unsigned off, f4 v) { Store4(frame, off, v); };
 
     uint32_t eax = ctx.eax, ecx = ctx.ecx, edx = ctx.edx, ebx, esi, edi;
     f4 x0 = GetXmm(ctx.xmm[0]), x1 = GetXmm(ctx.xmm[1]), x2 = GetXmm(ctx.xmm[2]), x3, x4 = GetXmm(ctx.xmm[4]),
@@ -268,20 +230,20 @@ static void ParticleBatch(X86Context& __restrict ctx, uint8_t* base) {
 
     X86_MEM32(ebp) = ctx.ebp;
     edx = X86_MEM32(ebp + 8);
-    x7 = Scalar(f(kOne));
+    x7 = Scalar(F32(base, kOne));
     x3 = Zero();
     m32(8) = ctx.ebx;
     ebx = X86_MEM32(ebp + 0x10);
     m32(4) = ctx.esi;
     esi = X86_MEM32(ebp + 0xC);
     eax = X86_MEM32(esi + 0x64);
-    x0 = Scalar(f(esi + 0x78));
+    x0 = Scalar(F32(base, esi + 0x78));
     ecx = X86_MEM32(eax * 4 + kBuilders);
     eax = X86_MEM32(edx + 8);
     m32(0) = ctx.edi;
     mf(0x104) = x0[0];  // (0, gravity, 0, w) at 0x100
     edi = 0;
-    x0 = Lane0(x7, x7[0] / f(esi + 0x70));
+    x0 = Lane0(x7, x7[0] / F32(base, esi + 0x70));
     mf(0x100) = x3[0];
     mf(0x108) = x3[0];
     mf(0xC8) = x0[0];  // 1 / lifetime
@@ -295,7 +257,7 @@ static void ParticleBatch(X86Context& __restrict ctx, uint8_t* base) {
             if (!first) x3 = Zero();
             eax -= edi;
             m32(0x2C) = eax;
-            X86_MEM32(s - 4) = eax;  // push eax, pop eax
+            m32(-4) = eax;  // push eax, pop eax
             m32(0xC0) = m32(0x2C) > m32(0xEC) ? m32(0xEC) : m32(0x2C);
             eax = m32(0xC0);
             if (edi >= eax) Count(kChunk);
@@ -310,11 +272,13 @@ static void ParticleBatch(X86Context& __restrict ctx, uint8_t* base) {
                     int exit = 0;  // 0: on to the next particle, 1: reload esi, 2: reload xmm7, ecx and esi
                     do {
                         eax = X86_MEM32(X86_MEM32(ebp + 8) + 0xC);
-                        x1 = Scalar(f(ebx + 0x140));
-                        x1[0] = x1[0] - f(eax + ecx + 0xC);  // age
+                        uint8_t* view = base + ebx;
+                        uint8_t* emitter = base + esi;
+                        x1 = Scalar(F32(view, 0x140));
+                        x1[0] = x1[0] - F32(base, eax + ecx + 0xC);  // age
                         eax += ecx;
                         ecx += 0x30;
-                        const float life = f(esi + 0x70);
+                        const float life = F32(emitter, 0x70);
                         m32(0x98) = eax;
                         m32(0x6C) = ecx;
                         mf(0xA8) = x1[0];
@@ -325,7 +289,7 @@ static void ParticleBatch(X86Context& __restrict ctx, uint8_t* base) {
                         // kept in registers from here to the frustum test: the slots are only stored
                         const f4 p0 = Load4(base, eax);
                         st(0x10, p0);
-                        const float e84 = f(esi + 0x84);
+                        const float e84 = F32(emitter, 0x84);
                         x2 = x1;
                         x2[0] = SMul(x2[0], mf(0xC8));  // age / lifetime
                         const float lo = sse_min(x1[0], e84), hi = sse_max(x1[0], e84);
@@ -336,17 +300,17 @@ static void ParticleBatch(X86Context& __restrict ctx, uint8_t* base) {
                         mf(0x9C) = x1[0];
                         mf(0xA4) = hi;
                         x0 = Scalar(lo);
-                        x5 = Scalar(SMul(f(esi + 0x80), hi));
+                        x5 = Scalar(SMul(F32(emitter, 0x80), hi));
                         x4 = x0;
                         x4[0] = x4[0] * x0[0];
-                        x4[0] = SMul(x4[0], f(esi + 0x88));
+                        x4[0] = SMul(x4[0], F32(emitter, 0x88));
                         x4[0] = SAdd(x4[0], x5[0]);
-                        x5 = Scalar(SMul(f(esi + 0x7C), x0[0]));
+                        x5 = Scalar(SMul(F32(emitter, 0x7C), x0[0]));
                         const float age2 = x1[0] * x1[0];
-                        x1 = ld(0x100);
+                        x1 = Load4(frame, 0x100);
                         mf(0xE4) = age2;
                         x4[0] = SAdd(x4[0], x5[0]);
-                        x4[0] = x4[0] - f(esi + 0x8C);  // growth
+                        x4[0] = x4[0] - F32(emitter, 0x8C);  // growth
                         x1 = MulExact(x1, age2);
                         mf(0xAC) = x4[0];
                         x4 = MulExact(Load4(base, eax + 0x10), x4[0]);
@@ -354,28 +318,27 @@ static void ParticleBatch(X86Context& __restrict ctx, uint8_t* base) {
                         x0 = VAdd(x0, x1);  // the position
                         m32(0xD4) = s + 0x10;
                         m32(0xB4) = ebx + 0xF0;
-                        esi = ebx + 0xF0;
                         edi = s + 0x10;
                         const f4 pos = x0;
-                        x0 = MulExact(Splat(pos[0]), Load4(base, esi));
-                        x0 = VAdd(x0, Load4(base, esi + 0x30));
-                        x1 = MulExact(Splat(pos[1]), Load4(base, esi + 0x10));
+                        x0 = MulExact(Splat(pos[0]), Load4(view, 0xF0));
+                        x0 = VAdd(x0, Load4(view, 0x120));
+                        x1 = MulExact(Splat(pos[1]), Load4(view, 0x100));
                         x0 = VAdd(x0, x1);
-                        x1 = MulExact(Splat(pos[2]), Load4(base, esi + 0x20));
+                        x1 = MulExact(Splat(pos[2]), Load4(view, 0x110));
                         x0 = VAdd(x0, x1);
                         const f4 clip = x0;
                         st(0xF0, clip);
                         st(0x10, clip);
                         edx = Bits(clip[3]);
-                        x0 = Scalar(f(ebx + 0x40));
+                        x0 = Scalar(F32(view, 0x40));
                         x5 = Scalar(clip[2]);  // w
                         exit = 1;
-                        if (Jnb(x0[0], x5[0]) || Jnb(x5[0], f(ebx + 0x44))) {
+                        if (Jnb(x0[0], x5[0]) || Jnb(x5[0], F32(view, 0x44))) {
                             Count(kDepthCulled);
                             break;
                         }
-                        const float marginX = f(ebx + 0x60);
-                        const float marginY = f(ebx + 0x64);
+                        const float marginX = F32(view, 0x60);
+                        const float marginY = F32(view, 0x64);
                         // Compute all four planes together, keeping the guest exit order.
                         const f4 margins = {marginX, marginY, marginX + x7[0], marginY + x7[0]};
                         const f4 bounds = MulExact(margins, x5[0]);
@@ -406,28 +369,19 @@ static void ParticleBatch(X86Context& __restrict ctx, uint8_t* base) {
 
                         // the colour keys either side of the age
                         esi = X86_MEM32(ebp + 0xC);
-                        x0 = Scalar(f(esi + 0x74));
-                        if (Jnbe(x0[0], x2[0])) {
-                            Count(kEarlyKey);
-                            x1 = Load4(base, esi);
-                            x6 = Scalar(f(ebx + 0x50));
-                            x0 = Scalar(f(esi + 0xA8));
-                            x6[0] = SMul(x6[0], x2[0]);
-                            x2 = Scalar(f(esi + 0xA4));
-                            st(0x80, x1);
-                            x1 = Load4(base, esi + 0x10);
-                        } else {
-                            Count(kLateKey);
-                            x2[0] = x2[0] - f(esi + 0x74);
-                            x2[0] = SMul(x2[0], f(ebx + 0x54));
-                            x1 = Load4(base, esi + 0x10);
-                            x0 = Scalar(f(esi + 0xAC));
-                            x6 = x2;
-                            x2 = Scalar(f(esi + 0xA8));
-                            st(0x80, x1);
-                            x1 = Load4(base, esi + 0x20);
-                        }
-                        st(0x70, x1);
+                        emitter = base + esi;
+                        const float middle = F32(emitter, 0x74);
+                        const bool early = Jnbe(middle, x2[0]);
+                        const unsigned key = early ? 0 : 1;
+                        Count(early ? kEarlyKey : kLateKey);
+                        x6 = Scalar(early ? SMul(F32(view, 0x50), x2[0])
+                                          : SMul(x2[0] - middle, F32(view, 0x54)));
+                        x2 = Scalar(F32(emitter, 0xA4 + key * 4));
+                        x0 = Scalar(F32(emitter, 0xA8 + key * 4));
+                        const f4 key0 = Load4(emitter, key * 16);
+                        st(0x80, key0);
+                        const f4 key1 = Load4(emitter, (key + 1) * 16);
+                        st(0x70, key1);
                         x0[0] = x0[0] - x2[0];
                         x0[0] = SMul(x0[0], x6[0]);
                         x1 = Lane0(x7, x7[0] / x5[0]);  // 1 / w
@@ -436,63 +390,56 @@ static void ParticleBatch(X86Context& __restrict ctx, uint8_t* base) {
                         x3[0] = SMul(x3[0], x1[0]);
                         mf(0x10) = x4[0];
                         mf(0x14) = x3[0];
-                        x0[0] = SMul(x0[0], f(eax + 0x28));
+                        x0[0] = SMul(x0[0], F32(base, eax + 0x28));
                         x0[0] = SMul(x0[0], x1[0]);
                         mf(0x94) = x0[0];
                         eax = s + 0x94;
                         mf(0xA0) = x1[0];
-                        x1 = VMulS(Load4(base, ebx + 0x80), x0[0]);
-                        x0 = Scalar(f(ebx + 0x70));
+                        x1 = VMulS(Load4(view, 0x80), x0[0]);
+                        x0 = Scalar(F32(view, 0x70));
                         st(0x30, x1);  // the size
                         mf(0x4C) = x6[0];
-                        if (Jnbe(x0[0], mf(0x30))) {
+                        if (Jnbe(x0[0], x1[0])) {
                             Count(kTooSmall);
                             break;
                         }
 
                         // sub_00011DD0(&key0, &key1, t) into the slot at 0x110, its frame below this one
-                        ecx = m32(0x4C);
-                        X86_MEM32(s - 4) = ecx;
-                        X86_MEM32(s - 8) = s + 0x70;
-                        X86_MEM32(s - 12) = s + 0x80;
-                        X86_MEM32(s - 16) = 0x15B7B8;
-                        X86_MEM32(s - 20) = ebp;
-                        X86_MEM32(s - 60) = esi;
-                        X86_MEM32(s - 64) = edi;
-                        x0 = ld(0x70) - ld(0x80);
-                        x0 = VMulS(x0, x6[0]);
-                        x0 = VAdd(x0, ld(0x80));
-                        Store4(base, s - 48, x0);
-                        st(0x110, x0);
-                        edx = X86_MEM32(s - 36);
+                        m32(-4) = Bits(x6[0]);
+                        m32(-8) = s + 0x70;
+                        m32(-12) = s + 0x80;
+                        m32(-16) = 0x15B7B8;
+                        m32(-20) = ebp;
+                        m32(-60) = esi;
+                        m32(-64) = edi;
+                        const f4 colour = VAdd(VMulS(VSub(key1, key0), x6[0]), key0);
+                        Store4(frame - 48, 0, colour);
+                        st(0x110, colour);
+                        edx = Bits(colour[3]);
                         ecx = s + 0x110;
 
-                        x1 = Scalar(f(ebx + 0x44));
-                        st(0x50, x0);  // the colour
-                        mf(0xBC) = f(kOne);
-                        x0 = Scalar(mf(0x18));
-                        x1[0] = x1[0] - x0[0];
-                        x0[0] = x0[0] - f(ebx + 0x40);
-                        x1[0] = SMul(x1[0], f(ebx + 0x4C));
-                        x0[0] = SMul(x0[0], f(ebx + 0x48));
-                        mf(0xDC) = x1[0];
-                        mf(0xC4) = x0[0];
-                        x0[0] = sse_min(sse_min(mf(0xC4), mf(0xDC)), mf(0xBC));
-                        mf(0xE8) = x0[0];
+                        const float farZ = F32(view, 0x44);
+                        st(0x50, colour);
+                        mf(0xBC) = F32(base, kOne);
+                        const float farFade = SMul(farZ - clip[2], F32(view, 0x4C));
+                        const float nearFade = SMul(clip[2] - F32(view, 0x40), F32(view, 0x48));
+                        const float fade = sse_min(sse_min(nearFade, farFade), mf(0xBC));
+                        mf(0xDC) = farFade;
+                        mf(0xC4) = nearFade;
+                        mf(0xE8) = fade;
                         eax = m32(0x98);
-                        x0 = Scalar(SMul(mf(0x5C), mf(0xE8)));  // the colour's w
-                        x0[0] = SMul(x0[0], f(eax + 0x2C));  // alpha
-                        x1 = Scalar(f(esi + 0xD0));
+                        x0 = Scalar(SMul(SMul(colour[3], fade), F32(base, eax + 0x2C)));
+                        x1 = Scalar(F32(emitter, 0xD0));
                         exit = 2;
                         if (Jnb(x1[0], x0[0])) {
                             Count(kFaint);
                             break;
                         }
                         x1 = Scalar(mf(0x30));
-                        if (Jnbe(x1[0], f(ebx + 0x68))) {
+                        if (Jnbe(x1[0], F32(view, 0x68))) {
                             Count(kClamped);
-                            m32(0x30) = X86_MEM32(ebx + 0x68);
-                            m32(0x34) = X86_MEM32(ebx + 0x6C);
+                            m32(0x30) = Word(view, 0x68);
+                            m32(0x34) = Word(view, 0x6C);
                             x1 = Zero();
                             mf(0x38) = 0;
                         }
@@ -502,17 +449,17 @@ static void ParticleBatch(X86Context& __restrict ctx, uint8_t* base) {
                         x1 = Scalar(mf(0xA0));
                         ecx = s + 0x50;
                         edx = m32(0xA8);
-                        X86_MEM32(s - 4) = s + 0x30;
-                        X86_MEM32(s - 8) = s + 0x10;
-                        X86_MEM32(s - 12) = ecx;
-                        X86_MEM32(s - 16) = edx;
-                        X86_MEM32(s - 20) = esi;
-                        X86_MEM32(s - 24) = eax;
-                        X86_MEM32(s - 28) = ebx;
+                        m32(-4) = s + 0x30;
+                        m32(-8) = s + 0x10;
+                        m32(-12) = ecx;
+                        m32(-16) = edx;
+                        m32(-20) = esi;
+                        m32(-24) = eax;
+                        m32(-28) = ebx;
                         mf(0x18) = x1[0];
                         mf(0x5C) = x0[0];
                         const uint32_t target = m32(0xB0);
-                        X86_MEM32(s - 32) = 0x15B8B5;
+                        m32(-32) = 0x15B8B5;
 #ifdef BLACK_VERIFY_HOT
                         out(s - 32);
 #else
@@ -560,7 +507,7 @@ static void ParticleBatch(X86Context& __restrict ctx, uint8_t* base) {
                         m32(0x28) = esi;
                     } while (false);
                     if (exit >= 2) {
-                        x7 = Scalar(f(kOne));
+                        x7 = Scalar(F32(base, kOne));
                         ecx = m32(0x6C);
                     }
                     if (exit >= 1) esi = X86_MEM32(ebp + 0xC);
@@ -572,15 +519,15 @@ static void ParticleBatch(X86Context& __restrict ctx, uint8_t* base) {
             eax = m32(0x28);
             if (eax != 0) {
                 Count(kFlush);
-                X86_MEM32(s - 4) = 0x20;
-                X86_MEM32(s - 8) = kVertices;
-                X86_MEM32(s - 12) = eax;
-                X86_MEM32(s - 16) = 8;
-                X86_MEM32(s - 20) = 0x15B8F6;
+                m32(-4) = 0x20;
+                m32(-8) = kVertices;
+                m32(-12) = eax;
+                m32(-16) = 8;
+                m32(-20) = 0x15B8F6;
                 out(s - 20);
                 sub_0002AC00(ctx, base);
                 in();
-                x7 = Scalar(f(kOne));
+                x7 = Scalar(F32(base, kOne));
                 m32(0x28) = 0;
             }
             eax = X86_MEM32(X86_MEM32(ebp + 8) + 8);
@@ -628,7 +575,6 @@ X86_FUNC(sub_0015BF30) { RotatingQuad(ctx, base); }
 #include "game/hot_verify.h"
 
 X86_EXTERN_FUNC(__imp__sub_0015B380);
-X86_EXTERN_FUNC(__imp__sub_0015BF30);
 
 namespace {
 

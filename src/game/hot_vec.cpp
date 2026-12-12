@@ -38,10 +38,6 @@ PathCounts g_unitl_paths{{}, {"native", "operand-in-frame"}};
 PathCounts g_quat_paths{{}, {"native", "operands-in-frame"}};
 #endif
 
-inline bool Overlap(uint32_t a, uint64_t an, uint32_t b, uint64_t bn) {
-    return uint64_t(a) < uint64_t(b) + bn && uint64_t(b) < uint64_t(a) + an;
-}
-
 // sub_00012600 (cdecl: m, v; out in eax)
 // Frame: push ebp, the alignment, sub esp, 0x18, push esi, push edi; the sum at [esp+0x10], copied to out a dword at
 // a time

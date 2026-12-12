@@ -77,6 +77,15 @@ struct Batch {
     std::vector<uint8_t> bytes;
     std::vector<std::shared_ptr<VertexShader>> vs;
     std::vector<std::shared_ptr<PixelShader>> ps;
+    // Keep storage across batches. Each append overwrites the entire span,
+    // so only grow (and zero) the vector when we exceed its high water mark.
+    size_t used = 0;
+    size_t Append(size_t n) {
+        const size_t at = used;
+        if (at + n > bytes.size()) bytes.resize(at + n);
+        used = at + n;
+        return at;
+    }
 };
 
 // the plain data in State, around its shader pointers and the resource headers (sent as copies); of the transforms only
@@ -85,6 +94,7 @@ struct Batch {
 struct Range {
     size_t off;
     size_t len;
+    uint32_t changes = 0;  // zero means compare on every capture
 };
 size_t At(const State& s, const void* p) {
     return size_t(static_cast<const uint8_t*>(p) - reinterpret_cast<const uint8_t*>(&s));
@@ -98,13 +108,14 @@ size_t SimpleBytes(uint32_t first, uint32_t last) { return size_t(last - first) 
 std::vector<Range> StateRanges() {
     static const State s;
     return {
-        {At(s, &s.simple[kMAlphaTestEnable >> 2]), SimpleBytes(kMAlphaTestEnable, kMDepthOffset)},
-        {At(s, &s.simple[kMPsConstant0 >> 2]), SimpleBytes(kMPsConstant0, kMPsAlphaOutputs - 4)},
-        {At(s, &s.simple[kMPsFinalConstant0 >> 2]), SimpleBytes(kMPsFinalConstant0, kMPsFinalConstant1)},
+        {At(s, &s.simple[kMAlphaTestEnable >> 2]), SimpleBytes(kMAlphaTestEnable, kMDepthOffset), d3d::kSimpleChanged},
+        {At(s, &s.simple[kMPsConstant0 >> 2]), SimpleBytes(kMPsConstant0, kMPsAlphaOutputs - 4), d3d::kSimpleChanged},
+        {At(s, &s.simple[kMPsFinalConstant0 >> 2]), SimpleBytes(kMPsFinalConstant0, kMPsFinalConstant1), d3d::kSimpleChanged},
         {At(s, &s.rs), At(s, &s.textures) - At(s, &s.rs)},
         {At(s, &s.index_buffer), At(s, &s.vs) - At(s, &s.index_buffer)},
-        {At(s, &s.vsc), At(s, &s.rt) - At(s, &s.vsc)},
-        {At(s, &s.scissor_count), At(s, &s.transforms) - At(s, &s.scissor_count)},
+        {At(s, &s.vsc), sizeof(s.vsc)},
+        {At(s, &s.psc), At(s, &s.rt) - At(s, &s.psc), d3d::kPixelChanged | d3d::kViewChanged},
+        {At(s, &s.scissor_count), At(s, &s.transforms) - At(s, &s.scissor_count), d3d::kViewChanged},
         {At(s, &s.light_enable), sizeof(State) - At(s, &s.light_enable)},
     };
 }
@@ -114,28 +125,19 @@ std::vector<Range> StateRanges() {
 std::vector<Range> FixedRanges() {
     static const State s;
     return {
-        {At(s, &s.transforms[2]), 2 * sizeof(s.transforms[0])},
-        {At(s, &s.transforms[16]), 4 * sizeof(s.transforms[0])},
-        {At(s, &s.transforms[256]), sizeof(s.transforms[0])},
-        {At(s, &s.material), At(s, &s.light_enable) - At(s, &s.material)},
+        {At(s, &s.transforms[2]), 2 * sizeof(s.transforms[0]), d3d::kTransformsChanged},
+        {At(s, &s.transforms[16]), 4 * sizeof(s.transforms[0]), d3d::kTransformsChanged},
+        {At(s, &s.transforms[256]), sizeof(s.transforms[0]), d3d::kTransformsChanged},
+        {At(s, &s.material), At(s, &s.light_enable) - At(s, &s.material), d3d::kLightingChanged},
     };
 }
+
+constexpr size_t kPiece = 64;  // bytes compared and sent at once
 
 #ifdef __SWITCH__
 // the bits where 16 bytes of a and b differ; none set: equal
 inline uint8x16_t Diff16(const uint8_t* a, const uint8_t* b) { return veorq_u8(vld1q_u8(a), vld1q_u8(b)); }
 inline bool Zero(uint8x16_t d) { return vmaxvq_u32(vreinterpretq_u32_u8(d)) == 0; }
-
-// equal bytes, 16 at a time: most of the state is compared on every draw
-bool Same(const uint8_t* a, const uint8_t* b, size_t n) {
-    size_t i = 0;
-    uint8x16_t diff = vdupq_n_u8(0);
-    for (; i + 16 <= n; i += 16) diff = vorrq_u8(diff, Diff16(a + i, b + i));
-    if (!Zero(diff)) return false;
-    return i == n || !std::memcmp(a + i, b + i, n - i);
-}
-
-constexpr size_t kPiece = 64;  // bytes compared and sent at once
 
 // equal 64 byte pieces, the scan over the state on every draw
 bool SamePiece(const uint8_t* a, const uint8_t* b) {
@@ -143,19 +145,6 @@ bool SamePiece(const uint8_t* a, const uint8_t* b) {
     return Zero(diff);
 }
 #else
-// equal bytes, 16 at a time: most of the state is compared on every draw
-bool Same(const uint8_t* a, const uint8_t* b, size_t n) {
-    size_t i = 0;
-    __m128i diff = _mm_setzero_si128();
-    for (; i + 16 <= n; i += 16)
-        diff = _mm_or_si128(diff, _mm_xor_si128(_mm_loadu_si128(reinterpret_cast<const __m128i*>(a + i)),
-                                                _mm_loadu_si128(reinterpret_cast<const __m128i*>(b + i))));
-    if (!_mm_testz_si128(diff, diff)) return false;
-    return i == n || !std::memcmp(a + i, b + i, n - i);
-}
-
-constexpr size_t kPiece = 64;  // bytes compared and sent at once
-
 // equal 64 byte pieces, the scan over the state on every draw
 bool SamePiece(const uint8_t* a, const uint8_t* b) {
     __m128i diff = _mm_setzero_si128();
@@ -167,6 +156,19 @@ bool SamePiece(const uint8_t* a, const uint8_t* b) {
     return _mm_testz_si128(diff, diff);
 }
 #endif
+
+// Most individual fields (targets, texture and palette bindings, index
+// state) are 16 bytes. Give the compiler a constant size for those.
+bool Same(const uint8_t* a, const uint8_t* b, size_t n) {
+    if (n == 16) return !std::memcmp(a, b, 16);
+    while (n >= kPiece) {
+        if (!SamePiece(a, b)) return false;
+        a += kPiece;
+        b += kPiece;
+        n -= kPiece;
+    }
+    return !n || !std::memcmp(a, b, n);
+}
 
 using Clock = std::chrono::steady_clock;
 uint64_t Ns(Clock::time_point t) {
@@ -288,7 +290,7 @@ public:
             draws_ = draw_ns_ = state_ns_ = header_copies_ = index_bytes_ = 0;
         }
         if (check_ && presents_ % 300 == 0)
-            LOGI("render thread: vsc dirty mask check: %llu captures, %llu clean pieces that differed",
+            LOGI("render thread: dirty mask check: %llu scans, %llu missed changes",
                  (unsigned long long)check_scans_, (unsigned long long)check_bad_);
         uint64_t id = Submit();
         g_perf_capture_ns += Ns(t);
@@ -493,12 +495,11 @@ private:
     }
 
     uint32_t Put(const void* p, size_t n) {
-        auto& bytes = cur_->bytes;
-        const size_t at = (bytes.size() + 3) & ~size_t(3);
-        if (at != bytes.size()) bytes.resize(at);
-        const auto* src = static_cast<const uint8_t*>(p);
-        if (n) bytes.insert(bytes.end(), src, src + n);
-        return uint32_t(at);
+        const size_t pad = -cur_->used & 3;
+        const size_t at = cur_->Append(pad + n);
+        if (pad) std::memset(cur_->bytes.data() + at, 0, pad);
+        if (n) std::memcpy(cur_->bytes.data() + at + pad, p, n);
+        return uint32_t(at + pad);
     }
 
     void ReadBack(uint32_t data, bool late) {
@@ -531,7 +532,7 @@ private:
     uint32_t Header(uint32_t header, bool used = true) {
         if (!header) return 0;
         auto& recent = recent_headers_[ResourceSlot(header)];
-        if (recent.key != header) recent = {header, &headers_[header]};
+        if (recent.key != header) [[unlikely]] recent = {header, &headers_[header]};
         auto& copy = *recent.value;
         if (used) copy.last_use = cur_->id;
         if (!ring_) return header;
@@ -544,7 +545,7 @@ private:
         const uint32_t type = common & 0x70000;
         if (type >= 0x20000 && type != 0x30000) std::memcpy(&format_size, source + 12, 8);
         if (copy.made && copy.common == common && copy.data_lock == data_lock &&
-            copy.format_size == format_size && ring_pos_ - copy.made < kHeaderRing / 2) return copy.at;
+            copy.format_size == format_size && ring_pos_ - copy.made < kHeaderRing / 2) [[likely]] return copy.at;
         copy.common = common;
         copy.data_lock = data_lock;
         copy.format_size = format_size;
@@ -567,8 +568,7 @@ private:
         uint8_t* sent = reinterpret_cast<uint8_t*>(&sent_) + At(sent_, field);
         std::memcpy(sent, value, n);
         uint32_t head[2] = {uint32_t(At(sent_, field)), uint32_t(n)};
-        size_t at = cur_->bytes.size();
-        cur_->bytes.resize(at + 8 + n);
+        const size_t at = cur_->Append(8 + n);
         std::memcpy(cur_->bytes.data() + at, head, 8);
         std::memcpy(cur_->bytes.data() + at + 8, value, n);
     }
@@ -586,12 +586,11 @@ private:
 
     // The vertex shader constants (3 KB) and the render and texture stage states (1.2 KB) of the 5 KB scanned per
     // draw: only the pieces the HLE wrote since the last capture are compared (d3d/vsc_dirty.h), a clean piece being
-    // equal to the sent copy. The rest of each range (the pixel constants, the viewport; the tail piece) is compared
-    // as before. BLACK_CAPTURE_CHECK=1 compares the clean pieces too and counts those that differ: a writer the mask
-    // misses.
+    // equal to the sent copy. BLACK_CAPTURE_CHECK=1 compares clean pieces too and counts missed writes.
     void SendMasked(const uint8_t* now, const Range& r, uint64_t& dirty_mask, uint32_t pieces) {
         const uint8_t* sent = reinterpret_cast<const uint8_t*>(&sent_);
         const uint64_t dirty = mask_ ? dirty_mask : ~0ull;  // BLACK_VSC_MASK=0: every piece compared, as before
+        if (!dirty && !check_) return;
         dirty_mask = 0;
         // A draw usually changes only a few pieces. Visit set bits in wire order.
         const uint64_t valid = pieces == 64 ? ~0ull : (1ull << pieces) - 1;
@@ -609,30 +608,51 @@ private:
             StoreDelta(sent + at, now + at, kPiece);
         }
         if (check_) ++check_scans_;
+        // The last texture stage extends into a partial piece.
+        const size_t tail = r.len - pieces * kPiece;
         const size_t off = r.off + pieces * kPiece;
-        SendRange(now, Range{off, r.off + r.len - off});
+        if (tail && (check_ || (dirty & ~valid)) && !Same(sent + off, now + off, tail)) {
+            if (check_ && !(dirty & ~valid)) ++check_bad_;
+            StoreDelta(sent + off, now + off, tail);
+        }
     }
 
     // what changed since the last command, in 64 byte pieces
     void SendState(const State& s, bool drawing = false) {
         const uint8_t* now = reinterpret_cast<const uint8_t*>(&s);
         Cmd c{Op::State};
-        size_t first = cur_->bytes.size();
+        const size_t first = cur_->used;
+        const uint32_t changes = mask_ ? d3d::g_state_changes : ~0u;
+        auto send = [&](const Range& r) {
+            if (r.changes && !(changes & r.changes)) {
+                if (!check_) return;
+                const uint8_t* sent = reinterpret_cast<const uint8_t*>(&sent_);
+                if (Same(sent + r.off, now + r.off, r.len)) return;
+                ++check_bad_;
+            }
+            SendRange(now, r);
+        };
         for (const Range& r : ranges_) {
             if (r.off == vsc_off_) SendMasked(now, r, d3d::g_vsc_dirty, d3d::kVscPieces);
             else if (r.off == rs_off_) SendMasked(now, r, d3d::g_rs_dirty, uint32_t(r.len / kPiece));
-            else SendRange(now, r);
+            else send(r);
         }
         // Clear and the like read none of it; a draw with a vertex program neither
         bool prog = (s.vs_handle & 1) && s.vs && !s.vs->program.empty();
-        if (drawing && !prog)
-            for (const Range& r : fixed_) SendRange(now, r);
-        std::array<uint32_t, 4> textures;
-        for (size_t i = 0; i < 4; i++) textures[i] = Header(s.textures[i], drawing);
-        Delta(&sent_.textures, &textures, sizeof(textures));
-        std::array<uint32_t, 4> palettes;
-        for (size_t i = 0; i < 4; i++) palettes[i] = Header(s.palettes[i], drawing);
-        Delta(&sent_.palettes, &palettes, sizeof(palettes));
+        if (drawing && !prog) {
+            if ((changes & d3d::kFixedChanges) || check_)
+                for (const Range& r : fixed_) send(r);
+            d3d::g_state_changes = 0;
+        } else {
+            d3d::g_state_changes &= d3d::kFixedChanges;
+        }
+        auto bindings = [&](auto& sent, auto current) {
+            for (auto& h : current)
+                if (h) h = Header(h, drawing);
+            Delta(&sent, &current, sizeof(current));
+        };
+        bindings(sent_.textures, s.textures);
+        bindings(sent_.palettes, s.palettes);
         auto streams = s.streams;
         for (auto& st : streams)
             if (st.vb) st.vb = Header(st.vb, drawing);
@@ -653,9 +673,9 @@ private:
             c.ps = int32_t(cur_->ps.size());
             cur_->ps.push_back(s.ps);
         }
-        if (cur_->bytes.size() == first && c.vs < 0 && c.ps < 0) return;
+        if (cur_->used == first && c.vs < 0 && c.ps < 0) return;
         c.data = uint32_t(first);
-        c.size = uint32_t(cur_->bytes.size() - first);
+        c.size = uint32_t(cur_->used - first);
         cur_->cmds.push_back(c);
     }
 
@@ -719,7 +739,7 @@ private:
             for (const Cmd& c : b->cmds) Execute(*b, c);
             uint64_t id = b->id;
             b->cmds.clear();
-            b->bytes.clear();
+            b->used = 0;
             b->vs.clear();
             b->ps.clear();
             {
@@ -805,7 +825,7 @@ private:
         const char* e = std::getenv("BLACK_VSC_MASK");
         return !(e && *e == '0');
     }();
-    uint64_t check_scans_ = 0, check_bad_ = 0;  // SendVsc under BLACK_CAPTURE_CHECK: captures, clean pieces that differed
+    uint64_t check_scans_ = 0, check_bad_ = 0;  // scans and missed changes under BLACK_CAPTURE_CHECK
     std::unordered_set<uint32_t> written_;  // surfaces drawn since their last read-back, by data address
     uint32_t last_written_ = ~0u;           // the physical address Written last put in written_
     std::unordered_set<uint64_t> logged_;   // perf diagnostic: read-backs named once, by address and kind

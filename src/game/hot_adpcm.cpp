@@ -30,10 +30,6 @@ namespace {
 PathCounts g_adpcm_paths{{}, {"native", "operands-in-frame"}};
 #endif
 
-inline bool Overlap(uint32_t a, uint64_t an, uint32_t b, uint64_t bn) {
-    return uint64_t(a) < uint64_t(b) + bn && uint64_t(b) < uint64_t(a) + an;
-}
-
 // sub_00140960 (bytes in ecx, out in edi). Frame: sub esp, 0x90 (esp = f); push ebx and push esi around the runs.
 // The samples at [f+0x10 + 4 * n]; [f], [f+4], [f+8], [f+0x0C] scratch of the output loop.
 static void DecodeBlock(X86Context& __restrict ctx, uint8_t* base) {

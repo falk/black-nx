@@ -5,9 +5,6 @@ using namespace hot;
 X86_EXTERN_FUNC(__imp__sub_000A2080);
 X86_EXTERN_FUNC(__imp__sub_000A20F0);
 namespace {
-bool Overlap(uint32_t a, uint64_t n, uint32_t b, uint64_t m) {
-    return uint64_t(a) < uint64_t(b) + m && uint64_t(b) < uint64_t(a) + n;
-}
 // The comparator subtracts the bytes modulo 256 before sign extension.
 // It is deliberately not a conventional lexicographic comparison.
 inline void Compare(uint8_t *base, uint32_t a, uint32_t b, uint32_t &eax, uint32_t &ecx, uint32_t &edx) {

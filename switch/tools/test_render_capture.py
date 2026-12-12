@@ -25,6 +25,7 @@ def function(signature):
     return source[start:end]
 # Exercise the same SIMD comparison as production, without the OS/backend.
 start = source.index('#ifdef __SWITCH__\n// the bits')
+start = min(start, source.index('constexpr size_t kPiece ='))
 end = source.index('\nusing Clock', start)
 functions = '\n'.join(function(s) for s in [
     'size_t At(', 'size_t SimpleBytes(', 'std::vector<Range> StateRanges(', 'std::vector<Range> FixedRanges('
@@ -52,6 +53,7 @@ text = '''#include <algorithm>
 #include "gpu/shaders.h"
 #include "gpu/texture.h"
 #include "gpu/backend.h"
+#include "d3d/vsc_dirty.h"
 #ifdef __aarch64__
 #define __SWITCH__
 #include <arm_neon.h>
@@ -59,9 +61,8 @@ text = '''#include <algorithm>
 #include <smmintrin.h>
 #endif
 using namespace gpu;
-struct Range { size_t off, len; };
-''' + functions + '\n' + source[start:end] + '''
-struct Batch { uint64_t id = 1; std::vector<uint8_t> bytes; };
+''' + function('struct Range {') + ';\n' + functions + '\n' + source[start:end] + '''
+''' + source[source.index('enum class Op '):source.index('// the plain data in State')] + '''
 struct Capture {
     bool mask_ = true, check_ = false;
     unsigned check_bad_ = 0, check_scans_ = 0;
@@ -79,6 +80,7 @@ static std::vector<uint8_t> guest(2 << 20);
 constexpr uint32_t kRenderState = 0, kTextureState = 4096, kStageStates = 32, kVsConstants = 192;
 constexpr uint32_t kDevice = 0x100000, XDK_CDevice_ScreenSpaceOffset = 0xEF8, XDK_CDevice_Viewport = 0xEE0;
 constexpr uint32_t kViewportScale = 58, kViewportOffset = 59;
+constexpr uint32_t kDevTransforms = 0x2000, kPsConstants = 16;
 float g_view_scale = 1.0f;
 float g_near_depth = 0.0f;
 void* HostPtr(uint32_t p) { return guest.data() + p; }
@@ -89,14 +91,20 @@ float ArgF(const uint32_t* a, unsigned i) { float v; std::memcpy(&v, a + i, 4); 
 float ZScale(const Surface&) { return 16777215.0f; }
 #define HLE_FASTCALL(name, n) uint32_t name(const uint32_t* a)
 #define HLE_STDCALL(name, n) uint32_t name(const uint32_t* a)
-#include "d3d/vsc_dirty.h"
 using d3d::DirtyVsc;
+using d3d::g_state_changes;
+using enum d3d::StateChange;
 inline void DirtyRs(const void* p, size_t n) { d3d::DirtyBytes(d3d::g_rs_dirty, g_state.rs.data(), p, n); }
 """
-text += '\n'.join(function(s) for s in ['void UpdateViewportConstants(',
+text += '\n'.join(function(s) for s in ['void UpdateViewportConstants(', 'void SetSimple(',
+    'uint32_t D3D8TransformType(', 'HLE_STDCALL(D3DDevice_SetTransform,', 'HLE_STDCALL(D3DDevice_SetMaterial,',
+    'HLE_STDCALL(D3DDevice_SetScissors,', 'HLE_STDCALL(D3DDevice_SetPixelShaderConstant,',
     'HLE_STDCALL(D3DDevice_SetScreenSpaceOffset,', 'void SyncDeferred(',
     'HLE_FASTCALL(D3DDevice_SetVertexShaderConstant4,',
     'HLE_FASTCALL(D3DDevice_SetVertexShaderConstantNotInlineFast,'])
+source = (a.runtime / 'gpu/texture.cpp').read_text()
+text += '\nnamespace gpu {\n' + function('uint32_t PackColor(') + '\n' + function('void ApplyPixelConstants(') + '\n}\n'
+source = d3d_source
 text += """
 namespace immediate {
 uint32_t g_im_prim = 8, g_im_mask = 0, g_im_count = 0;
@@ -120,13 +128,13 @@ uint32_t R32(uint32_t p) { return ::R32(p); }
 void* HostPtr(uint32_t p) { return ::HostPtr(p); }
 }
 constexpr uint32_t kHeaderBytes = 20, kHeaderSlot = 32, kHeaderRing = 1u << 20;
-struct HeaderCapture {
+struct HeaderCapture : Capture {
 """ + source[source.index('    struct HeaderCopy {'):source.index('    uint32_t ring_ = 0;')] + """
-    Batch batch;
-    Batch* cur_ = &batch;
+    std::vector<Range> ranges_ = StateRanges(), fixed_ = FixedRanges();
+    const size_t vsc_off_ = At(sent_, &sent_.vsc), rs_off_ = At(sent_, &sent_.rs);
     uint32_t ring_ = 0x10000;
     uint64_t ring_pos_ = 0, header_copies_ = 0;
-""" + '\n'.join(function(s) for s in ['uint32_t Scratch(', 'uint32_t Header(']) + '\n};\n'
+""" + '\n'.join(function(s) for s in ['uint32_t Scratch(', 'uint32_t Header(', 'void SendState(']) + '\n};\n'
 source = (repo / 'switch/deko3d/deko3d_backend.cpp').read_text()
 text += '\n' + next(line for line in source.splitlines() if line.startswith('constexpr uint32_t kFrames ='))
 text += """
