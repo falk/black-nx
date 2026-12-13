@@ -76,14 +76,15 @@ The image never contains the game: `default.xbe` is read from your `assets/` fol
 For quick testing, send the NRO over the network: open the Homebrew Menu, press **Y** for the netloader, then run
 
 ```sh
-$DEVKITPRO/tools/bin/nxlink -a <switch-ip> -s out/switch-deko/black.nro BLACK_PERF_DIAG=1
+$DEVKITPRO/tools/bin/nxlink -a <switch-ip> -s out/switch-deko/black.nro XBE_PERF_STATS=1
 ```
 
 The game files still need to be on the SD card. `-s` prints the game's log in your terminal. Arguments of the form `NAME=value` set these options:
 
 | Option | Effect |
 | --- | --- |
-| `BLACK_PERF_DIAG=1` | Frame time, GPU time and fps log |
+| `XBE_PERF_STATS=1` | Enable periodic frame, GPU, audio and clock reports. Off by default. |
+| `BLACK_PERF_DIAG=1` | Enable the same reports plus detailed draw capture statistics |
 | `BLACK_PROF=1` | Sampling profiler of the game thread, with function names |
 | `BLACK_PROF_TABLE=1` | Also stream cumulative instruction counts for `prof_report.py`. Large dumps interrupt sampling. |
 | `BLACK_PROF_SLOW=16.67` | Split sampled frames by game-thread CPU time in milliseconds (default 18) |

@@ -24,6 +24,7 @@
 #include <cstring>
 #include <vector>
 
+#include "common/perf_stats.h"
 #include "core/log.h"
 #include "cpu/x86_ops.h"
 #include "kernel/memory.h"
@@ -401,6 +402,10 @@ struct Timing {
 
 }  // namespace
 
+namespace {
+bool Profiling();
+}
+
 X86_FUNC(sub_002403D1) {
     const int mode = Mode();
     static bool first = true;
@@ -410,7 +415,8 @@ X86_FUNC(sub_002403D1) {
              Arg(base, ctx.esp + 8), Arg(base, ctx.esp + 0x18), Arg(base, ctx.esp + 0x1C), Arg(base, ctx.esp + 0xC),
              Arg(base, ctx.esp + 0x20), Arg(base, ctx.esp + 0x24));
     }
-    auto t0 = std::chrono::steady_clock::now();
+    const bool timing = perfstats::Enabled() || Profiling();
+    auto t0 = timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     // the rows the converter writes: the picture's height (the last block row is cut to it)
     const uint32_t dst = X86_MEM32(ctx.esp + 0x20),
                    rows = std::min(Arg(base, ctx.esp + 0x1C), Arg(base, ctx.esp + 8) * 16),
@@ -427,6 +433,7 @@ X86_FUNC(sub_002403D1) {
     // the generated converter wrote through the write combined view
     if (Out(dst) != dst) std::memcpy(X86_PTR(uint8_t, Out(dst)), X86_PTR(uint8_t, dst), size_t(rows) * pitch);
 timed:
+    if (!timing) return;
     g_timing.ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
     if (++g_timing.frames % 300 == 0) {
         LOGI("xmv: YUV conversion %.2f ms per frame (%s)", double(g_timing.ns) / 1e6 / 300.0,
@@ -622,6 +629,7 @@ X86_FUNC(sub_002415BA) { Timed<kB, __imp__sub_002415BA>(ctx, base); }
 // XMV_NEWFRAME), logged as ms per frame every 300 frames, with the converter's share above
 X86_EXTERN_FUNC(__imp__sub_0023F45C);
 X86_FUNC(sub_0023F45C) {
+    if (!perfstats::Enabled() && !Profiling()) return __imp__sub_0023F45C(ctx, base);
     static uint64_t ns = 0, frames = 0;
     const uint32_t result = X86_MEM32(ctx.esp + 0xC);
     auto t0 = std::chrono::steady_clock::now();
