@@ -14,7 +14,7 @@ elseif(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../XboxXBE-Recomp/cmake/XbeRecomp.cmak
 else()
     include(FetchContent)
     # this fork needs the SDK's switch branch (Horizon runtime, dispatcher and recompiler fixes)
-    FetchContent_Declare(xbe_sdk GIT_REPOSITORY https://github.com/falk/XboxXBERecomp.git GIT_TAG cfd5e331fe1c78db940bb161bd857996989ef982)
+    FetchContent_Declare(xbe_sdk GIT_REPOSITORY https://github.com/falk/XboxXBERecomp.git GIT_TAG 253fd59f078e7075ccbc53e12b58c59527bb9f8b)
     FetchContent_MakeAvailable(xbe_sdk)
     set(SDK ${xbe_sdk_SOURCE_DIR})
 endif()
