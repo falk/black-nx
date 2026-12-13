@@ -4,6 +4,8 @@ An unofficial Nintendo Switch port of the original Xbox version of **BLACK** (20
 
 It is built on [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp) and TGP482's [BLACK recompilation](https://github.com/TGP482/BLACK-XBERecomp). The game's x86 code is translated to C++ ahead of time. The runtime provides the Xbox kernel, XDK and Direct3D 8. The NV2A draw state goes to the Switch GPU through deko3d.
 
+The Switch build uses [falk/XboxXBERecomp](https://github.com/falk/XboxXBERecomp) at the commit in `switch/tools/recompiler.cmake`. Run `switch/recomp.sh` again after changing the pin.
+
 > [!NOTE]
 > This project does not include any game files. You need the complete files from your own legally acquired copy of the game, the **USA** release.
 
@@ -97,7 +99,8 @@ For combat profiling, generate a matching symbol table with `python3 switch/tool
 `tests/` has host tests for the native hot paths and the input and renderer helpers. Each is a standalone C++ program, for example:
 
 ```sh
-g++ -std=c++20 -O2 -Itests/switch_mock -I../XboxXBE-Recomp/runtime tests/switch_input_test.cpp switch/headless/switch_input.cpp -o out/switch-input-test && out/switch-input-test
+cmake -S switch/tools -B out/test-tools -G Ninja
+g++ -std=c++20 -O2 -Itests/switch_mock -I"$(cat out/test-tools/sdk_dir.txt)/runtime" tests/switch_input_test.cpp switch/headless/switch_input.cpp -o out/switch-input-test && out/switch-input-test
 ```
 
 ## Layout

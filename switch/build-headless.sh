@@ -1,17 +1,22 @@
 #!/bin/bash
 # build-headless.sh: black-headless.nro, the game without a renderer, to measure the game thread on a Switch
-#   -s SDK folder (default ../XboxXBE-Recomp)   -g generated code of default.xbe   -o out folder (default out/switch)
+#   -s SDK folder (default pinned fork)   -g generated code of default.xbe   -o out folder (default out/switch)
 # Generated code builds with clang (devkitA64's GCC stops with an internal error on it), the host code with
 # devkitA64's GCC, linked by devkitA64 with libnx.
 set -e
 KEEP_GOING=${KEEP_GOING:-0}
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-SDK=$REPO/../XboxXBE-Recomp; OUT=$REPO/out/switch; GEN=$REPO/generated/game
+SDK=""
+OUT=$REPO/out/switch; GEN=$REPO/generated/game
 while getopts s:g:o: opt; do
     case $opt in s) SDK=$OPTARG ;; g) GEN=$OPTARG ;; o) OUT=$OPTARG ;; *) sed -n 2,5p "$0"; exit 2 ;; esac
 done
 [ -n "$GEN" ] || { sed -n 2,5p "$0"; exit 2; }
 : "${DEVKITPRO:?devkitPro is needed}"
+if [ -z "$SDK" ]; then
+    SDK=$(cat "$REPO/out/switch/tools/translated-sdk-dir" 2>/dev/null) || SDK=
+    [ -f "$SDK/runtime/cpu/x86_ops.h" ] || { echo "Run switch/recomp.sh first or pass -s SDK" >&2; exit 1; }
+fi
 SDK=$(realpath "$SDK"); GEN=$(realpath "$GEN"); mkdir -p "$OUT/gen" "$OUT/host"; OUT=$(realpath "$OUT")
 A64=$DEVKITPRO/devkitA64; NX=$DEVKITPRO/libnx; H=$SDK/harness; RT=$SDK/runtime; SW=$REPO/switch/headless
 GCCVER=$("$A64/bin/aarch64-none-elf-gcc" -dumpversion)

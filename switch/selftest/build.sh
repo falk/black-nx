@@ -1,14 +1,19 @@
 #!/bin/bash
 # build.sh: black-selftest.nro, the Horizon behaviour of the calls the headless game makes (selftest.cpp)
-#   -s SDK folder (default ../../../XboxXBE-Recomp)   -o out folder (default ../../out/selftest)
+#   -s SDK folder (default pinned fork)   -o out folder (default ../../out/selftest)
 # Links the SDK's kernel/memory.cpp (mem::FileRead, mem::FileWrite) and core/log.cpp as the game does.
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
-SDK=$HERE/../../../XboxXBE-Recomp; OUT=$HERE/../../out/selftest
+SDK=""
+OUT=$HERE/../../out/selftest
 while getopts s:o: opt; do
     case $opt in s) SDK=$OPTARG ;; o) OUT=$OPTARG ;; *) sed -n 2,4p "$0"; exit 2 ;; esac
 done
 : "${DEVKITPRO:?devkitPro is needed}"
+if [ -z "$SDK" ]; then
+    SDK=$(cat "$HERE/../../out/switch/tools/translated-sdk-dir" 2>/dev/null) || SDK=
+    [ -f "$SDK/runtime/cpu/x86_ops.h" ] || { echo "Run switch/recomp.sh first or pass -s SDK" >&2; exit 1; }
+fi
 SDK=$(realpath "$SDK"); mkdir -p "$OUT"; OUT=$(realpath "$OUT")
 A64=$DEVKITPRO/devkitA64; NX=$DEVKITPRO/libnx; RT=$SDK/runtime
 unset CC CXX AR CFLAGS CXXFLAGS CPPFLAGS LDFLAGS

@@ -6,17 +6,10 @@ project(black LANGUAGES C CXX RC)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# the SDK: sdk/ here, a checkout beside this repository, else downloaded
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/sdk/cmake/XbeRecomp.cmake)
-    set(SDK ${CMAKE_CURRENT_SOURCE_DIR}/sdk)
-elseif(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../XboxXBE-Recomp/cmake/XbeRecomp.cmake)
-    set(SDK ${CMAKE_CURRENT_SOURCE_DIR}/../XboxXBE-Recomp)
-else()
-    include(FetchContent)
-    # this fork needs the SDK's switch branch (Horizon runtime, dispatcher and recompiler fixes)
-    FetchContent_Declare(xbe_sdk GIT_REPOSITORY https://github.com/falk/XboxXBERecomp.git GIT_TAG 253fd59f078e7075ccbc53e12b58c59527bb9f8b)
-    FetchContent_MakeAvailable(xbe_sdk)
-    set(SDK ${xbe_sdk_SOURCE_DIR})
+# An explicit -DSDK=/path/to/checkout overrides the shared pin.
+if(NOT SDK)
+    include(switch/tools/recompiler.cmake)
+    set(SDK "${xbe_sdk_SOURCE_DIR}")
 endif()
 include(${SDK}/cmake/XbeRecomp.cmake)
 # src/sound, src/d3d, src/audio, src/app/game_code.cpp and src/common/game_files.cpp replace the SDK ones; src/d3d's

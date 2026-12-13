@@ -16,7 +16,7 @@ it with the Xbox runtime and deko3d renderer as a native Horizon NRO. See the
 | `switch/deko3d/` | NV2A shader translation, shader cache and GPU backend |
 | `src/game/hot_*` | Native replacements and verification helpers |
 
-The SDK revision is pinned in `CMakeLists.txt`. Regenerate the game C++ after
+The SDK revision is pinned in `switch/tools/recompiler.cmake`. Regenerate the game C++ after
 changing the SDK recompiler or game configuration. Build caches distinguish
 compile flags and header content. Generated code uses `-ffp-contract=off` to
 preserve floating-point operation order.
