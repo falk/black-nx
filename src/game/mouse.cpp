@@ -15,6 +15,9 @@
 #include "game/flash.h"
 #include "game/layout.h"
 #include "xdk/hle.h"
+#ifdef __SWITCH__
+#include "controls.h"
+#endif
 
 using namespace kernel;
 using namespace layout;
@@ -90,11 +93,24 @@ void MouseLook(X86Context& ctx, uint8_t*) {
 // false with the keyboard or mouse used last or the option off: no pull of the view to a target, no shots bent to one
 bool AimAssist(X86Context&, uint8_t*) { return game::Opt().aim_assist && !input::KeyboardActive(); }
 
-// the look update: xmm3 the stick's yaw speed, xmm0 its pitch speed, before the zoom scale and frame time
+// At 0x1BD69F yaw is already multiplied by deflection. Pitch still has
+// its speed in xmm0 and its smoothed deflection in xmm1.
 void StickLook(X86Context& ctx, uint8_t*) {
     if (input::KeyboardActive()) return;
     const game::Options& o = game::Opt();
     bool zoomed = Zoomed(ctx);
+#ifdef __SWITCH__
+    if (input::ModernControls()) {
+        uint32_t map = R32(kPadLayout);
+        bool left_stick = map && R32(map + kPadLookLeft) == 6;
+        auto speed = input::ModernLook(left_stick, zoomed, G<uint8_t>(ctx.esi + kControllerInvertY));
+        // The game still applies zoom, frame time, gyro and view limits.
+        ctx.xmm[3].f[0] = speed.yaw;
+        ctx.xmm[0].f[0] = speed.pitch;
+        ctx.xmm[1].f[0] = 1.0f;
+        return;
+    }
+#endif
     ctx.xmm[3].f[0] *= zoomed ? o.controller_aim_horizontal_sensitivity : o.controller_sensitivity;
     ctx.xmm[0].f[0] *= zoomed ? o.controller_aim_vertical_sensitivity : o.controller_vertical_sensitivity;
 }
@@ -111,6 +127,9 @@ constexpr uint32_t kHoldAimWeapon = 0x18;  // esp offset of the weapon at the ho
 // A toggle on a weapon that cannot aim would stay on and aim the next weapon.
 void HoldAim(X86Context& ctx, uint8_t*) {
     bool hold = input::KeyboardActive() ? game::Opt().hold_aim : game::Opt().controller_hold_aim;
+#ifdef __SWITCH__
+    hold |= input::ModernControls();
+#endif
     if (!hold && CanAim(R32(ctx.esp + kHoldAimWeapon))) return;
     G<uint8_t>(ctx.ebx + kControllerAimWanted) = G<uint8_t>(ctx.ebx + kControllerAimHeld);
 }

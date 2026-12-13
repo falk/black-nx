@@ -5,13 +5,16 @@
 // players 2 to 4. Buttons go by their labels, as in the CoD4 port: A confirms and B goes back, as on the Xbox.
 //   A B X Y -> A B X Y      R -> black      L -> white      ZL ZR -> left and right trigger, full press
 //   + -> START      - -> BACK      stick clicks -> left and right thumb      d-pad -> d-pad
-// A stick inside a small radius reads as centred (Joy-Con sticks drift); outside it the reading passes through
-// unscaled, so the game's own dead zone still applies as on the Xbox.
+// The Xbox report keeps the game's own stick processing. Modern camera control uses the raw HID sample instead.
 #include <switch.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
 #include <mutex>
 
+#include "controls.h"
 #include "motion.h"
 #include "app/app.h"
 #include "core/input.h"
@@ -26,9 +29,38 @@ constexpr float kDeadZone = 0.12f;  // of full deflection
 std::mutex g_lock;
 bool g_init = false;
 Motion motion;
+ModernButtons modern_buttons;
 PadState g_pads[4];
 Pad g_state[4];
 uint64_t g_read_tick = 0;
+std::atomic<bool> modern{false};
+float look_scale = 1.0f, aim_scale = 0.75f;
+
+void LoadControls() {
+    if (auto* f = std::fopen("controls.cfg", "r")) {
+        int mode;
+        float look, aim;
+        if (std::fscanf(f, "%d %f %f", &mode, &look, &aim) == 3 && (mode == 0 || mode == 1) &&
+            look >= 0.1f && look <= 4.0f && aim >= 0.1f && aim <= 4.0f) {
+            modern = mode != 0;
+            look_scale = look;
+            aim_scale = aim;
+        }
+        std::fclose(f);
+    }
+}
+
+void SelectControls(bool enable) {
+    if (modern.exchange(enable) == enable) return;
+    modern_buttons = {};
+    LOGI("input: %s controls", enable ? "modern" : "classic");
+    if (auto* f = std::fopen("controls.cfg", "w")) {
+        std::fprintf(f, "%d %g %g\n", int(enable), look_scale, aim_scale);
+        std::fclose(f);
+    } else {
+        LOGW("input: could not save controls.cfg");
+    }
+}
 
 void Stick(const HidAnalogStickState& s, int16_t& x, int16_t& y) {
     float fx = float(s.x) / 32767.0f, fy = float(s.y) / 32767.0f;
@@ -151,9 +183,15 @@ void Update() {
     }
     if (g_state[0].connected) {
         const auto buttons = padGetButtons(&g_pads[0]);
+        const auto pressed = buttons & ~motion.previous;
         motion.Controls(buttons, padGetStyleSet(&g_pads[0]));
-        if ((buttons & (HidNpadButton_StickL | HidNpadButton_StickR)) == (HidNpadButton_StickL | HidNpadButton_StickR))
+        constexpr u64 chord = HidNpadButton_StickL | HidNpadButton_StickR;
+        if ((buttons & chord) == chord) {
+            if (pressed & HidNpadButton_X) SelectControls(true);
+            else if (pressed & HidNpadButton_Y) SelectControls(false);
             g_state[0].buttons &= ~0xcf;
+            g_state[0].analog[2] = g_state[0].analog[3] = 0;
+        }
     } else {
         motion.Stop();
         motion.previous = 0;
@@ -168,6 +206,7 @@ void Init() {
     if (g_init) return;
     g_init = true;
     motion.Load();
+    LoadControls();
     padConfigureInput(4, HidNpadStyleSet_NpadStandard);
     padInitialize(&g_pads[0], HidNpadIdType_No1, HidNpadIdType_Handheld);
     padInitialize(&g_pads[1], HidNpadIdType_No2);
@@ -183,6 +222,34 @@ bool TakeGyro(float& yaw, float& pitch) {
     if (!g_init || !motion.mode) return false;
     Update();
     return g_state[0].connected && motion.Read(padGetStyleSet(&g_pads[0]), padGetButtons(&g_pads[0]), yaw, pitch);
+}
+
+void MapButtons(Pad& pad, const Bindings* map) {
+    std::lock_guard lock(g_lock);
+    if (map) modern_buttons.Apply(pad, *map, armTicksToNs(armGetSystemTick()) / 1000000);
+    else modern_buttons = {};
+}
+
+bool ModernControls() { return modern.load(std::memory_order_relaxed); }
+
+LookSpeed ModernLook(bool left_stick, bool zoomed, bool invert_y) {
+    HidAnalogStickState stick;
+    {
+        std::lock_guard lock(g_lock);
+        if (!g_init) return {};
+        Update();
+        if (!g_state[0].connected) return {};
+        stick = padGetStickPos(&g_pads[0], left_stick ? 0 : 1);
+    }
+    // Apply the curve to the radius so a diagonal keeps its direction.
+    constexpr float dead = 0.08f;
+    float x = float(stick.x) / 32767.0f, y = float(stick.y) / 32767.0f;
+    float radius = std::sqrt(x * x + y * y);
+    if (radius <= dead) return {};
+    float amount = (std::min(radius, 1.0f) - dead) / (1.0f - dead);
+    float scale = std::pow(amount, 1.4f) / radius * (zoomed ? aim_scale : look_scale);
+    // Yaw is positive left and pitch is positive down.
+    return {-x * scale * 180.0f, y * scale * (invert_y ? 135.0f : -135.0f)};
 }
 
 Pad Poll(int port) {

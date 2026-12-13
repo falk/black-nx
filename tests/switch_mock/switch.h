@@ -17,7 +17,7 @@ struct PadState {int port=0;};
 struct HidVibrationDeviceHandle {u32 id=0;};
 struct HidVibrationValue {float amp_low=0,freq_low=0,amp_high=0,freq_high=0;};
 namespace hidmock {
-struct Port {bool connected=false; u32 style=HidNpadStyleTag_NpadFullKey; u64 buttons=0;};
+struct Port {bool connected=false; u32 style=HidNpadStyleTag_NpadFullKey; u64 buttons=0; HidAnalogStickState sticks[2]{};};
 inline Port ports[4]; inline u64 tick=0; inline bool fail=false; inline unsigned initializations=0;
 inline std::vector<std::vector<HidVibrationValue>> sends;
 }
@@ -31,7 +31,7 @@ inline void padUpdate(PadState*){}
 inline bool padIsConnected(const PadState* p){return hidmock::ports[p->port].connected;}
 inline u64 padGetButtons(const PadState* p){return hidmock::ports[p->port].buttons;}
 inline u32 padGetStyleSet(const PadState* p){return hidmock::ports[p->port].style;}
-inline HidAnalogStickState padGetStickPos(const PadState*,int){return {};}
+inline HidAnalogStickState padGetStickPos(const PadState* p,int i){return hidmock::ports[p->port].sticks[i];}
 inline Result hidInitializeVibrationDevices(HidVibrationDeviceHandle*,int,HidNpadIdType,HidNpadStyleTag){++hidmock::initializations;return hidmock::fail?1:0;}
 inline Result hidSendVibrationValues(const HidVibrationDeviceHandle*,const HidVibrationValue* v,int n){hidmock::sends.emplace_back(v,v+n);return 0;}
 struct HidVector {float x,y,z;};

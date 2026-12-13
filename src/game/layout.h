@@ -17,6 +17,19 @@ constexpr uint32_t kFrontEnd = 0x20220;
 constexpr uint32_t kFilmPlayer = 0x4C;      // in the front end
 constexpr uint32_t kCurrentFilm = 0x2042C;  // the front end's +0x20C
 
+// Active controller layout, read by the player input update at 0x1EC48A.
+constexpr uint32_t kPadLayout = 0x2F3BD4;
+constexpr uint32_t kPadLookLeft = 0x14;
+constexpr uint32_t kPadFire = 0x24;
+constexpr uint32_t kPadReload = 0x2C;
+constexpr uint32_t kPadCrouch = 0x30;
+constexpr uint32_t kPadInteract = 0x34;
+constexpr uint32_t kPadAim = 0x40;
+constexpr uint32_t kPadGrenade = 0x6C;
+constexpr uint32_t kPadAuxiliary = 0x7C;
+constexpr uint32_t kPadMelee = 0x80;
+constexpr uint32_t kPadHealth = 0x88;
+
 // film table
 constexpr uint32_t kFilmTable = 0x29D9C0;
 constexpr uint32_t kFilmEntry = 12;

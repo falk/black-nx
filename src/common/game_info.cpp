@@ -12,6 +12,8 @@
 #include <windows.h>
 #ifdef __SWITCH__
 #include <switch.h>
+#include "controls.h"
+#include "game/layout.h"
 #endif
 
 #include <toml++/toml.hpp>
@@ -136,6 +138,24 @@ void ApplyDeadZone(input::Pad& pad, float zone) {
 
 void Pad(int port, input::Pad& pad) {
     UpdateTriggerRest(port, pad);
+#ifdef __SWITCH__
+    // Map the report for the active player without editing the saved layout
+    // or changing the front end's confirm/back buttons.
+    if (port == 0 && input::ModernControls()) {
+        using namespace layout;
+        using kernel::R32;
+        uint32_t game = R32(kGame), map = R32(kPadLayout), ui = R32(kUi);
+        if (pad.connected && game && map && R32(game + kGameState) != game + kFrontEnd &&
+            !(ui && InputTaken(ui))) {
+            input::Bindings bindings{R32(map + kPadAim), R32(map + kPadFire), R32(map + kPadGrenade),
+                                     R32(map + kPadReload), R32(map + kPadInteract), R32(map + kPadCrouch),
+                                     R32(map + kPadMelee), R32(map + kPadAuxiliary), R32(map + kPadHealth)};
+            input::MapButtons(pad, &bindings);
+        } else {
+            input::MapButtons(pad, nullptr);
+        }
+    }
+#endif
     input::SeenPad(pad);
     if (port == 0) pad.connected = true;
     if (Opt().invert_controller_x) pad.rx = int16_t(-1 - pad.rx);  // not plain negation: -32768 has no positive

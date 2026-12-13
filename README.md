@@ -34,6 +34,28 @@ The game creates its shader cache, logs and emulated hard-disk saves under `sdmc
 
 ## Controls
 
+**Classic** is the default. Hold both stick clicks and tap **X** for **Modern** or **Y** for **Classic**. The selection persists across launches. Try switching at the main menu so the stick clicks don't activate gameplay actions.
+
+### Modern
+
+| Switch | Action |
+|---|---|
+| ZL | Hold to aim, release to stop aiming |
+| ZR | Fire |
+| R | Throw grenade |
+| Y | Tap to reload or hold for 0.2 seconds to interact |
+| X | Switch weapon |
+| B | Crouch |
+| A or right stick click | Melee |
+| Left stick click | Toggle suppressor on the default layout |
+| L | Health pack |
+
+Modern applies during gameplay and leaves your saved layout intact. Menus still use A to confirm and B to go back. In-game prompts may show the original Xbox buttons. It uses the layout's look stick and vertical inversion. The camera has an 8% radial dead zone and a 1.4 response curve. It responds immediately when you move or release the stick. Full deflection turns at 180°/s horizontally and 135°/s vertically before zoom.
+
+To adjust sensitivity, close the game and edit `sdmc:/switch/black/controls.cfg`. The three space-separated numbers select the preset (0 Classic, 1 Modern), normal look multiplier and aim multiplier. For example, `1 1 0.75` selects Modern with the default speeds. Both multipliers accept 0.1 to 4.0. The game also slows the view according to zoom. Delete the file to reset.
+
+### Classic
+
 | Switch | Xbox |
 |---|---|
 | Left / right stick | Move / look |
