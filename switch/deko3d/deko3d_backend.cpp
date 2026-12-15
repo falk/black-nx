@@ -283,6 +283,9 @@ struct Target {
     uint32_t gw = 0, gh = 0;
     uint32_t data = 0, bytes = 0;
     uint64_t epoch = 0, sig = 0;  // last lock seen, guest memory as last matched
+#ifdef XBE_HAS_DIRTY_MARKS
+    uint64_t marks = 0;
+#endif
     bool drawn = false;           // the GPU wrote it since the last read back
     uint32_t aw = 0, ah = 0;      // host pixels its picture covers (dynamic resolution), set when drawn
     std::vector<uint8_t> read;    // what Sync left in guest memory
@@ -351,6 +354,12 @@ bool Changed(const Target& t) {
 
 // a lock alone proves nothing, reads lock too: only changed bytes mean the CPU wrote it
 bool LatchCpuWrite(Target& t) {
+#ifdef XBE_HAS_DIRTY_MARKS
+    // Sample before the locked lookup so a concurrent mark forces another check.
+    const uint64_t marks = DirtyMarks();
+    if (t.marks == marks) return false;
+    t.marks = marks;
+#endif
     uint64_t e = DirtyEpoch(t.data);
     if (e <= t.epoch) return false;
     t.epoch = e;
@@ -698,6 +707,13 @@ private:
     std::unordered_map<uint64_t, Target> targets_;
     std::unordered_map<uint32_t, uint64_t> target_used_;
     std::unordered_map<uint64_t, Tex> textures_;
+    // One snapshot per texture stage. Palette edits need not go through a lock.
+    struct PaletteSnapshot {
+        uint32_t colours[256]{};
+        size_t bytes = 0;
+        uint64_t hash = 0;
+    };
+    PaletteSnapshot palettes_[4];
     Img dummy_[4];  // 2D, 2D, 3D, cube: a stage without a texture reads (0, 0, 0, 1)
     // the title's gamma ramp (red, green, blue, 256 each) as a 256 x 1 lookup the present pass reads, when not identity
     uint8_t ramp_[768] = {};
@@ -1464,16 +1480,23 @@ void DekoBackend::EnsureShaders(const State& s, const Assembled& a, DrawShaders&
 
 const Img* DekoBackend::BindGuestTexture(const State& s, int i, const TextureDesc& d, const FormatInfo& fi, Stage& st) {
     // a P8 texture's palette: its colours (256, fewer by the size code in the top two bits) are part of its key
-    uint32_t colours[256];
+    const uint32_t* colours = nullptr;
     uint32_t pal_va = 0;
     uint64_t pal_hash = 0;
     if (d.format == 0x0B && s.palettes[size_t(i)]) {  // D3DFMT_P8
-        std::memset(colours, 0, sizeof(colours));
         uint32_t header = s.palettes[size_t(i)];
         pal_va = mem::VirtualFromPhysical(kernel::R32(header + 4));
         size_t bytes = (256u >> (kernel::R32(header) >> 30)) * 4;
-        std::memcpy(colours, kernel::HostPtr(pal_va), bytes);
-        pal_hash = Hash(colours, sizeof(colours));
+        auto& snapshot = palettes_[size_t(i)];
+        const void* src = kernel::HostPtr(pal_va);
+        if (snapshot.bytes != bytes || std::memcmp(snapshot.colours, src, bytes)) {
+            if (bytes < snapshot.bytes) std::memset(snapshot.colours, 0, sizeof(snapshot.colours));
+            std::memcpy(snapshot.colours, src, bytes);
+            snapshot.bytes = bytes;
+            snapshot.hash = Hash(snapshot.colours, sizeof(snapshot.colours));
+        }
+        colours = snapshot.colours;
+        pal_hash = snapshot.hash;
     }
     uint64_t key = uint64_t(pal_va) << 32 | d.data;
     Tex& tx = textures_[key];
