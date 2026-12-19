@@ -35,6 +35,13 @@ CLANG="clang++ --target=aarch64-none-elf -mcpu=cortex-a57 $COMMON -fno-math-errn
     -isystem $A64/aarch64-none-elf/include"
 GXX="$A64/bin/aarch64-none-elf-g++ -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft $COMMON -fexceptions"
 if [ "${PROF:-1}" = 0 ]; then GXX="$GXX -DBLACK_DISABLE_PROF"; fi
+# Only explicit diagnostic builds log to SD. Release builds also ship with
+# symbols and may include the runtime sampler, so neither implies profiling.
+if [[ ${DEBUG:-0} == 1 ]]; then
+    GXX="$GXX -DDEBUG=1 -UNDEBUG"
+elif [[ ${PROF:-0} == 1 || ${PROFILE:-0} == 1 ]]; then
+    GXX="$GXX -DXBE_PROFILE=1"
+fi
 HOSTINC="-I$REPO/src -I$RT -I$GEN -I$H -I$H/compat -I$SW -I$DK -I$NX/include -I$TOML -DXBE_RAW_VERTICES=1 -DXBE_RENDER_THREAD=$RTHREAD
     -DBLACK_DEKO3D -include $H/compat/windows.h -include $SW/black_compat.h"
 UAMINC="-I$UAM/src/source -I$UAM/src/mesa-imported"

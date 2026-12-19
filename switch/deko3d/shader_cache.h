@@ -16,7 +16,7 @@ public:
     enum Stage : uint8_t { kVertex, kFragment };
     // dir/g<version>: version names the GLSL generator (dk::kGeneratorVersion), its shaders kept apart
     void Init(DkDevice dev, const char* dir, uint32_t version);
-    // null when it does not compile (the source is saved as <dir>/fail_<hash>.glsl)
+    // null on compile failure. Source dumps follow the SD logging setting.
     const DkShader* Get(Stage stage, const std::string& glsl);
     uint32_t Compiled() const { return compiled_; }
     uint32_t Loaded() const { return loaded_; }

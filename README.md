@@ -30,7 +30,7 @@ The Switch build uses [falk/XboxXBERecomp](https://github.com/falk/XboxXBERecomp
    Copy the **entire extracted disc**, including its other files and folders. A missing film or level file can stop the game at a disc-error screen.
 3. Start it from the Homebrew Menu opened through a game: hold **R** while launching any game. Applet mode (the Album) does not have enough memory.
 
-The game creates its shader cache, logs and emulated hard-disk saves under `sdmc:/switch/black/`.
+The game creates its shader cache and emulated hard-disk saves under `sdmc:/switch/black/`.
 
 ## Controls
 
@@ -94,6 +94,11 @@ docker/build.sh                              # -> out/switch-deko/black.nro
 The first run builds the `black-nx-builder` image: devkitPro's devkitA64 with libnx and deko3d, the host tools, the recompiler SDK at the pinned commit, and the deko3d shader compiler. That takes a few minutes. Then it recompiles `default.xbe` into `generated/` and builds the NRO, which takes a while the first time. Later runs reuse the image and only rebuild what changed.
 
 The image never contains the game: `default.xbe` is read from your `assets/` folder, mounted into the container while it builds. `PROF=0 docker/build.sh` leaves the profiler out. `JOBS=<n>` sets the number of parallel compiles.
+
+Default builds leave SD logging off, even when the sampler is available.
+Use `DEBUG=1 docker/build.sh` or `PROFILE=1 docker/build.sh` to log automatically.
+An explicit `PROF=1` also enables logging. The same flags work with `switch/build.sh`.
+At launch, `XBE_SD_LOG=1` saves a log under `logs/` and `XBE_SD_LOG=0` disables SD logging.
 
 ### Run over the network
 

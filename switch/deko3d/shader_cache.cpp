@@ -176,10 +176,13 @@ const DkShader* ShaderCache::Get(Stage stage, const std::string& glsl) {
         compiled_++;
         WriteFile(path, dksh.data(), dksh.size());
         ok = true;
-    } else {
+    } else if (!logx::Path().empty()) {
+        // A failed shader is a diagnostic dump. Only save it with SD logging enabled.
         std::string fail = PathOf(dir_, "fail_", h, ".glsl");
         WriteFile(fail, glsl.data(), glsl.size());
         LOGE("deko3d: shader %016llx does not compile, saved as %s", (unsigned long long)h, fail.c_str());
+    } else {
+        LOGE("deko3d: shader %016llx does not compile", (unsigned long long)h);
     }
     DkShader* p = ok ? sh.get() : nullptr;
     shaders_[h] = ok ? std::move(sh) : nullptr;

@@ -2,7 +2,7 @@
 # docker/build.sh: black.nro built in Docker, so only Docker is needed on this machine. Needs your own game's
 # default.xbe in assets/ (USA). The image (black-nx-builder) is made on first use and again
 # when the pinned SDK commit changes; the recompiled code and objects stay in generated/ and out/ for the next build.
-#   PROF=0, RENDER_THREAD=0 and JOBS are passed on to switch/build.sh
+#   DEBUG, PROFILE, PROF, RENDER_THREAD=0 and JOBS are passed on to switch/build.sh
 set -e
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 [ -f "$REPO/assets/default.xbe" ] || { echo "no assets/default.xbe: put the files of your own copy of the game in assets/"; exit 1; }
@@ -11,7 +11,7 @@ SDK_REV=$(sed -n 's/.*GIT_TAG \([a-f0-9]\{40\}\)).*/\1/p' "$REPO/switch/tools/re
 IMAGE=black-nx-builder:${SDK_REV:0:12}
 docker image inspect "$IMAGE" >/dev/null 2>&1 || docker build -t "$IMAGE" --build-arg SDK_REV="$SDK_REV" -f "$REPO/docker/Dockerfile" "$REPO"
 docker run --rm -u "$(id -u):$(id -g)" -v "$REPO:/work" \
-    -e SDK_REV="$SDK_REV" -e PROF -e RENDER_THREAD -e JOBS "$IMAGE" bash -c '
+    -e SDK_REV="$SDK_REV" -e DEBUG -e PROFILE -e PROF -e RENDER_THREAD -e JOBS "$IMAGE" bash -c '
     set -e
     # recompile when there is no recompiler or generated code yet, or default.xbe or the config is newer than it
     if [ "$(cat out/switch/tools/translated-sdk 2>/dev/null)" != "$SDK_REV" ] ||
