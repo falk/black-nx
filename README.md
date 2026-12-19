@@ -6,7 +6,7 @@
 
 - Git, Bash and [Docker](https://docs.docker.com/get-docker/) running Linux containers.
 - `default.xbe` extracted from your own copy of the **USA Xbox release of BLACK**. This is the only game file the build needs.
-- Internet access and several gigabytes of free space for the first Docker image and build cache. A clean Linux build used about 370 MiB more in the checkout.
+- The first build needs internet access, several gigabytes for Docker's image and cache, and about 400 MiB for build files in the checkout.
 
 On Linux or macOS, open a terminal. On Windows, enable Docker Desktop integration for your WSL2 distribution and run the commands in Bash from your WSL home directory. Check that `docker info` works before starting.
 

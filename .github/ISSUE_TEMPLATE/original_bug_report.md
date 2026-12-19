@@ -4,20 +4,19 @@ about: A bug that also happens on the original Xbox version, on a console or an 
 title: '[Original Bug]: '
 labels: ["original bug"]
 ---
-<!-- Write **BELOW** The Headers and **ABOVE** The comments else it may not be viewable -->
 
-## Issue Summary:
+## What happened?
 
-<!-- Briefly explain your issue in a few plain sentences, e.g. "X has Y issue" "When I do X, Y happens instead of Z". You may copy and paste the issue title here if it is suitable.-->
+<!-- Describe what you saw and what you expected. -->
 
-## Log Files:
+## Steps to reproduce
 
-<!-- Attach the relevant files from sdmc:/switch/black/logs/ or your captured nxlink output. Save the log before launching again. -->
-<!-- Include the NRO revision, Horizon version, handheld/docked mode, launcher and any clock overrides. For crashes, include the register/backtrace output if available. -->
-<!-- Just drag the files themselves directly onto this box to upload them, no need to copy/paste the contents manually.-->
-<!-- Your issue report may be closed if you do not include your log files.-->
+<!-- List the steps from launching the game to seeing the problem. -->
 
-## Reproduction:
+## Setup
 
-<!-- Explain your issue in detail, including the steps to reproduce it. Issues without proper reproduction steps or explanation are open to being closed.-->
-<!-- If you have any screenshots or videos of the issue, please include them here.-->
+<!-- Include the mission, checkpoint and console or emulator you used to reproduce the bug in the original game. -->
+
+## Optional attachments
+
+<!-- Screenshots, video or nxlink output can help. Release builds leave SD logging off by default. -->
