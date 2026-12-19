@@ -4,7 +4,7 @@ An unofficial Nintendo Switch port of the original Xbox version of **BLACK** (20
 
 It is built on [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp) and TGP482's [BLACK recompilation](https://github.com/TGP482/BLACK-XBERecomp). The game's x86 code is translated to C++ ahead of time. The runtime provides the Xbox kernel, XDK and Direct3D 8. The NV2A draw state goes to the Switch GPU through deko3d.
 
-The Switch build uses [falk/XboxXBERecomp](https://github.com/falk/XboxXBERecomp) at the commit in `switch/tools/recompiler.cmake`. Run `switch/recomp.sh` again after changing the pin.
+The Switch build uses [falk/XboxXBERecomp](https://github.com/falk/XboxXBERecomp) at the commit in `switch/tools/recompiler.cmake`. Docker picks up changes to that pin automatically.
 
 > [!NOTE]
 > This project does not include any game files. You need the complete files from your own legally acquired copy of the game, the **USA** release.
@@ -79,30 +79,44 @@ Changes are saved in `sdmc:/switch/black/motion.cfg`. Delete that file while the
 
 ## Building
 
-The game's code is translated from your own `default.xbe` at build time. This repository and the build tools contain no game code, so every build needs your copy of the game.
+You need Git, Bash, [Docker](https://docs.docker.com/get-docker/) running Linux containers, and **`default.xbe` from your own extracted USA Xbox disc**. That one file is enough to build. Keep the full extracted disc for [installation](#installing).
 
-Builds run in Docker. Only [Docker](https://docs.docker.com/get-docker/) and git are needed, on Linux, macOS or Windows (WSL2).
+Use a terminal on Linux or macOS. On Windows, enable Docker Desktop integration for your WSL2 distribution and run all the commands in Bash in your WSL home directory. Check that `docker info` works in your terminal.
+
+The first build needs internet access and several gigabytes of free space for Docker's image and build cache. A clean Linux build also used about 370 MiB in the checkout under `out/`.
+
+Replace `/path/to/your/game` with the directory containing the extracted file.
 
 ```sh
 git clone https://github.com/falk/black-nx.git BLACK-XBERecomp
 cd BLACK-XBERecomp
 mkdir -p assets
-cp /path/to/your/game/default.xbe assets/    # from your own USA disc
-docker/build.sh                              # -> out/switch-deko/black.nro
+cp "/path/to/your/game/default.xbe" assets/default.xbe
+./docker/build.sh
 ```
 
-The first run builds the `black-nx-builder` image: devkitPro's devkitA64 with libnx and deko3d, the host tools, the recompiler SDK at the pinned commit, and the deko3d shader compiler. That takes a few minutes. Then it recompiles `default.xbe` into `generated/` and builds the NRO, which takes a while the first time. Later runs reuse the image and only rebuild what changed.
+The finished file is **`out/switch-deko/black.nro`**. Follow [Installing](#installing) to copy it and the game files to your SD card.
 
-The image never contains the game: `default.xbe` is read from your `assets/` folder, mounted into the container while it builds. `PROF=0 docker/build.sh` leaves the profiler out. `JOBS=<n>` sets the number of parallel compiles.
+The first build can take several minutes. Docker prepares the Switch toolchain, recompiler and shader compiler in the `black-nx-builder` image. It then runs a separate container with networking disabled and reads `assets/default.xbe` through a read-only mount. Your game stays out of the image. No separate SDK checkout or translation step is needed.
 
-Default builds leave SD logging off, even when the sampler is available.
-Use `DEBUG=1 docker/build.sh` or `PROFILE=1 docker/build.sh` to log automatically.
-An explicit `PROF=1` also enables logging. The same flags work with `switch/build.sh`.
-At launch, `XBE_SD_LOG=1` saves a log under `logs/` and `XBE_SD_LOG=0` disables SD logging.
+After updating the repository, rerun `./docker/build.sh`. Docker checks the tool inputs and reuses cached layers. The generated C++ stays in `out/docker/generated/` and compiled objects stay in `out/switch-deko/`.
+
+The default is four parallel jobs. If a compiler is killed because Docker runs out of memory, try `JOBS=2 ./docker/build.sh`.
+
+### Optional build settings
+
+| Command | Effect |
+|---|---|
+| `./docker/build.sh` | Release build with SD logging off. The sampling profiler is available. |
+| `PROF=0 ./docker/build.sh` | Leave out the sampling profiler. |
+| `DEBUG=1 ./docker/build.sh` | Debug build with SD logging on. |
+| `PROFILE=1 ./docker/build.sh` | Profile build with SD logging on. Explicit `PROF=1` also enables logging. |
+
+These settings also work with the native `switch/build.sh`. At launch, `XBE_SD_LOG=1` enables file logging under `sdmc:/switch/black/logs/` and `XBE_SD_LOG=0` disables it. Network logs through nxlink work either way.
 
 ### Run over the network
 
-For quick testing, send the NRO over the network: open the Homebrew Menu, press **Y** for the netloader, then run
+For quick testing with devkitPro's `nxlink` installed on the host, open the Homebrew Menu, press **Y** for the netloader, then run
 
 ```sh
 $DEVKITPRO/tools/bin/nxlink -a <switch-ip> -s out/switch-deko/black.nro XBE_PERF_STATS=1
@@ -123,7 +137,7 @@ For combat profiling, generate a matching symbol table with `python3 switch/tool
 
 ### Tests
 
-`tests/` has host tests for the native hot paths and the input and renderer helpers. Each is a standalone C++ program, for example:
+The optional tests in `tests/` use a native development environment with CMake, Ninja and a C++20 compiler. For example, to run the input test locally:
 
 ```sh
 cmake -S switch/tools -B out/test-tools -G Ninja

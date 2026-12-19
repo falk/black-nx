@@ -11,7 +11,7 @@ OUT=$REPO/out/switch-deko; GEN=$REPO/generated/game
 while getopts s:g:o: opt; do
     case $opt in s) SDK=$OPTARG ;; g) GEN=$OPTARG ;; o) OUT=$OPTARG ;; *) sed -n 2,5p "$0"; exit 2 ;; esac
 done
-[ -f "$GEN/x86_func_mapping.cpp" ] && [ -f "$GEN/hot_xmv_idct.inc" ] || { echo "no generated code in $GEN: run switch/recomp.sh"; exit 1; }
+[ -f "$GEN/x86_func_mapping.cpp" ] && [ -f "$GEN/hot_xmv_idct.inc" ] && [ -f "$GEN/hot_xmv_idct16.inc" ] || { echo "no generated code in $GEN: run switch/recomp.sh"; exit 1; }
 : "${DEVKITPRO:?devkitPro is needed}"
 UAM=${UAM:-$REPO/out/switch-deko/uam}
 [ -f "$UAM/libuam.a" ] || { echo "no $UAM/libuam.a: run switch/build-uam.sh"; exit 1; }
@@ -19,14 +19,14 @@ if [ -z "$SDK" ]; then
     SDK=$(cat "$REPO/out/switch/tools/translated-sdk-dir" 2>/dev/null) || SDK=
     [ -f "$SDK/runtime/cpu/x86_ops.h" ] || { echo "Run switch/recomp.sh first or pass -s SDK" >&2; exit 1; }
 fi
-SDK=$(realpath "$SDK"); GEN=$(realpath "$GEN"); mkdir -p "$OUT/gen"; OUT=$(realpath "$OUT")
+SDK=$(realpath "$SDK"); GEN=$(realpath "$GEN"); mkdir -p "$OUT"; OUT=$(realpath "$OUT")
 A64=$DEVKITPRO/devkitA64; NX=$DEVKITPRO/libnx; H=$SDK/harness; RT=$SDK/runtime; SW=$REPO/switch/headless; DK=$REPO/switch/deko3d
 GCCVER=$("$A64/bin/aarch64-none-elf-gcc" -dumpversion)
 [ -z "$TOML" ] && [ -d "$REPO/out/switch-deko/toml/include/toml++" ] && TOML=$REPO/out/switch-deko/toml/include
 TOML=${TOML:-$REPO/out/switch/tools/_deps/tomlplusplus-src/include}
 [ -d "$TOML" ] || { echo "toml++ headers not found: set TOML to tomlplusplus/include"; exit 1; }
 JOBS=${JOBS:-$(nproc)}
-RTHREAD=${RENDER_THREAD:-1}; HOST=$OUT/host-rt$RTHREAD; mkdir -p "$HOST"
+RTHREAD=${RENDER_THREAD:-1}
 unset CC CXX AR CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
 
 COMMON="-std=gnu++20 -O2 -g ${EXTRA_CXXFLAGS:-} -fno-omit-frame-pointer -fPIE -ffunction-sections -fdata-sections -fno-strict-aliasing -ffp-contract=off -D__SWITCH__"
@@ -48,17 +48,27 @@ UAMINC="-I$UAM/src/source -I$UAM/src/mesa-imported"
 
 # Cache both the compile configuration and headers, so verification flags and
 # SDK/header edits cannot silently link stale objects from an earlier build.
-gen_key=$({ printf '%s\n' "$CLANG" "$RT" "$GEN"; find "$RT/cpu" "$GEN" -maxdepth 1 -name '*.h' -type f -print0 | sort -z | xargs -0 sha256sum; } | sha256sum | cut -c1-16)
+# Docker supplies the image layers so a toolchain update also invalidates objects.
+gen_key=$({ printf '%s\n' "${SWITCH_TOOLCHAIN:-}$CLANG" "$RT" "$GEN"; find "$RT/cpu" "$GEN" -maxdepth 1 -name '*.h' -type f -print0 | sort -z | xargs -0 sha256sum; } | sha256sum | cut -c1-16)
 GENOBJ=$OUT/gen-$gen_key
-host_key=$({ printf '%s\n' "$GXX" "$HOSTINC"; find "$RT" "$REPO/src" "$SW" "$DK" "$H" "$GEN" -type f \( -name '*.h' -o -name '*.inc' \) -print0 | sort -z | xargs -0 sha256sum; } | sha256sum | cut -c1-16)
+host_key=$({ printf '%s\n' "${SWITCH_TOOLCHAIN:-}$GXX" "$HOSTINC"; find "$RT" "$REPO/src" "$SW" "$DK" "$H" "$GEN" -type f \( -name '*.h' -o -name '*.inc' \) -print0 | sort -z | xargs -0 sha256sum; } | sha256sum | cut -c1-16)
 HOST=$OUT/host-$host_key
 mkdir -p "$GENOBJ" "$HOST"
 
 # generated code: an object is rebuilt when its partition is newer
 export CLANG RT GEN OUT GENOBJ
-ls "$GEN"/x86_recomp.*.cpp "$GEN"/x86_func_mapping.cpp | xargs -P "$JOBS" -I{} sh -c '
-    o="$GENOBJ/$(basename {} .cpp).o"; [ "$o" -nt {} ] && exit 0
-    $CLANG -I"$RT" -I"$GEN" -c {} -o "$o.tmp" && mv "$o.tmp" "$o"'
+generated=("$GEN"/x86_func_mapping.cpp "$GEN"/x86_recomp.*.cpp)
+# Link exactly these sources, even if an old build used more partitions.
+gen_objects=()
+for f in "${generated[@]}"; do
+    name=${f##*/}
+    gen_objects+=("$GENOBJ/${name%.cpp}.o")
+done
+printf '%s\0' "${generated[@]}" | xargs -0 -P "$JOBS" -n 1 sh -c '
+    name=${1##*/}
+    o="$GENOBJ/${name%.cpp}.o"; [ "$o" -nt "$1" ] && exit 0
+    echo "compile $name"
+    $CLANG -I"$RT" -I"$GEN" -c "$1" -o "$o.tmp" && mv "$o.tmp" "$o"' sh
 
 # host code: the headless build's sources with this renderer for the null one
 SRC="$(ls "$RT"/*/*.cpp | grep -Ev '/runtime/app/|/core/input.cpp|/gpu/(backend_common|d3d11|d3d12|render_thread|spirv|texturedumper|vulkan|vulkan_api).cpp|/audio/xaudio2.cpp|/xdk/(d3d8|dsound).cpp')
@@ -83,7 +93,7 @@ done
 for j in "${compile_jobs[@]}"; do wait "$j" || exit 1; done
 
 "$A64/bin/aarch64-none-elf-g++" -specs="$NX/switch.specs" -g -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE \
-    -Wl,--gc-sections -Wl,--wrap=__cxa_throw -Wl,--wrap=threadCreate -Wl,--wrap=threadClose -Wl,-Map,"$OUT/black.map" "${objs[@]}" "$GENOBJ"/*.o "$UAM/libuam.a" \
+    -Wl,--gc-sections -Wl,--wrap=__cxa_throw -Wl,--wrap=threadCreate -Wl,--wrap=threadClose -Wl,-Map,"$OUT/black.map" "${objs[@]}" "${gen_objects[@]}" "$UAM/libuam.a" \
     -L"$NX/lib" -ldeko3d -lnx -o "$OUT/black.elf"
 "$DEVKITPRO/tools/bin/nacptool" --create "Black" "BLACK-XBERecomp" "0.1" "$OUT/black.nacp" >/dev/null
 "$DEVKITPRO/tools/bin/elf2nro" "$OUT/black.elf" "$OUT/black.nro" --nacp="$OUT/black.nacp" >/dev/null

@@ -1,4 +1,6 @@
-# the image needs only the shader compiler's build script and patch; never the game files
+# Allow only the tool build inputs. Keep game data and generated code local.
 *
 !switch/build-uam.sh
 !switch/deko3d/uam-library.patch
+!switch/tools/CMakeLists.txt
+!switch/tools/recompiler.cmake
