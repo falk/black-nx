@@ -178,4 +178,12 @@ path.write_text(text)
 exe = a.output / ('capture-' + a.arch)
 compiler = ['g++', '-msse4.1'] if a.arch == 'x86' else ['aarch64-linux-gnu-g++', '-static', '-mcpu=cortex-a57']
 subprocess.run(compiler + ['-std=c++20', '-O2', *(['-DCAPTURE_BENCH'] if a.bench else []), '-I' + str(a.runtime.resolve()), '-I' + str(repo / 'src'), str(path), '-o', str(exe)], check=True)
-subprocess.run(([str(exe.resolve())] if a.arch == 'x86' else ['qemu-aarch64', str(exe.resolve())]), check=True)
+runner = [] if a.arch == 'x86' else ['qemu-aarch64']
+subprocess.run(runner + [str(exe.resolve())], check=True)
+
+shader_test = a.output / ('particle-shader-' + a.arch)
+deko = repo / 'switch/deko3d'
+subprocess.run(compiler + ['-std=c++20', '-O2', '-I' + str(a.runtime.resolve()), '-I' + str(deko),
+                           str(repo / 'tests/particle_shader_test.cpp'), str(deko / 'nv2a_glsl.cpp'),
+                           '-o', str(shader_test)], check=True)
+subprocess.run(runner + [str(shader_test.resolve())], check=True)

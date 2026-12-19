@@ -18,7 +18,7 @@
 namespace gpu::dk {
 
 // raised with every change to the GLSL these functions write: compiled shaders are cached per version
-constexpr uint32_t kGeneratorVersion = 3;
+constexpr uint32_t kGeneratorVersion = 4;
 
 // TexInfo flag (bit 0, a backend's own): a target drawn in part this frame (dynamic resolution), reads clamped to it
 constexpr uint8_t kTexPart = 1;
@@ -26,7 +26,10 @@ constexpr uint8_t kTexPart = 1;
 // a vertex program, regs the v registers the draw supplies, decode per register as gpu::Assembled::decode
 std::string VertexProgramGlsl(const std::vector<uint32_t>& program, uint16_t regs, uint64_t decode, bool quad);
 std::string FixedVertexGlsl(uint16_t regs, bool pretransformed, uint64_t decode, const FixedKey& f, bool quad);
-// alpha_test false: the draw has the alpha test off, so the shader leaves out its discard (and keeps early depth)
-std::string PixelGlsl(const PixelKey& k, bool alpha_test = true);
+// Positive compares the guest's rounded alpha byte against zero. PositiveEarly
+// also rejects occluded fragments before the shader samples the texture.
+enum class AlphaTest { Disabled, Dynamic, Positive, PositiveEarly };
+AlphaTest SelectAlphaTest(const State& s, bool depth_bound);
+std::string PixelGlsl(const PixelKey& k, AlphaTest mode);
 
 }  // namespace gpu::dk

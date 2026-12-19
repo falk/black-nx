@@ -626,8 +626,9 @@ private:
         float hw[4] = {}, hh[4] = {};                       // its image's size
         bool blur[4] = {};
         bool align_glow = false;
+        bool particle = false;
     };
-    uint32_t StageSampler(const State& s, int i, bool clamp, bool target, bool shadow);
+    uint32_t StageSampler(const State& s, int i, bool clamp, uint32_t min_aniso, bool shadow);
     void BindTexture(const State& s, int i, Stage& st);
     const Img* BindGuestTexture(const State& s, int i, const TextureDesc& d, const FormatInfo& fi, Stage& st);
     void SetSamplersAndTextures(const State& s, const Assembled& a, const Stage& st);
@@ -1657,12 +1658,12 @@ void DekoBackend::BindTexture(const State& s, int i, Stage& st) {
 }
 
 // D3DTEXF: 1 point, 2 linear, 3 anisotropic
-uint32_t DekoBackend::StageSampler(const State& s, int i, bool clamp, bool target, bool shadow) {
+uint32_t DekoBackend::StageSampler(const State& s, int i, bool clamp, uint32_t min_aniso, bool shadow) {
     const auto& t = s.tss[size_t(i)];
     const std::array<uint32_t, 13> inputs{
         t[kTssAddressU], t[kTssAddressV], t[kTssAddressW], t[kTssMagFilter], t[kTssMinFilter],
         t[kTssMipFilter], t[kTssMipLodBias], t[kTssMaxMipLevel], t[kTssMaxAnisotropy], t[kTssBorderColor],
-        clamp, target ? 1u : aniso_, shadow ? Cmp(s.rs[kRsShadowFunc]) : 0u};
+        clamp, min_aniso, shadow ? Cmp(s.rs[kRsShadowFunc]) : 0u};
     LastSampler& last = last_sampler_[i];
     if (last.epoch == sampler_epoch_ && last.inputs == inputs) {
         if (stats_) perf_.sampler_hits++;
@@ -1678,7 +1679,7 @@ uint32_t DekoBackend::StageSampler(const State& s, int i, bool clamp, bool targe
     if (min == 3 || mag == 3) sm.maxAnisotropy = float(std::clamp<uint32_t>(t[kTssMaxAnisotropy], 1, 16));
     // Mipmapped linear textures filtered anisotropically,
     // the floors and walls seen at a slant stay sharp at 720p
-    if (aniso_ > 1 && mip && min >= 2 && !target) sm.maxAnisotropy = std::max(sm.maxAnisotropy, float(aniso_));
+    if (min_aniso > 1 && mip && min >= 2) sm.maxAnisotropy = std::max(sm.maxAnisotropy, float(min_aniso));
     sm.wrapMode[0] = Address(clamp && t[kTssAddressU] == 1 ? 3 : t[kTssAddressU]);
     sm.wrapMode[1] = Address(clamp && t[kTssAddressV] == 1 ? 3 : t[kTssAddressV]);
     sm.wrapMode[2] = Address(t[kTssAddressW]);
@@ -1708,7 +1709,10 @@ void DekoBackend::SetSamplersAndTextures(const State& s, const Assembled& a, con
         const Img* img = st.img[i];
         if (!img) img = &dummy_[st.info[i].kind];
         else Hazard(const_cast<Img&>(*img), Access::Sample);
-        const uint32_t slot = StageSampler(s, i, clamp, st.rt[i], st.info[i].shadow);
+        // Screen-facing smoke and fire use the game's own filter. The extra
+        // anisotropy for surfaces at a slant is wasted on overlapping sprites.
+        const uint32_t min_aniso = st.rt[i] || (i == 0 && st.particle) ? 1u : aniso_;
+        const uint32_t slot = StageSampler(s, i, clamp, min_aniso, st.info[i].shadow);
         handles[i] = dkMakeTextureHandle(img->desc, slot);
     }
     if (descs_dirty_) {
@@ -2150,8 +2154,12 @@ void DekoBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t c
     st.align_glow = IsGlowComposite(s, pk, st.desc[0], prim, count, bound_rt_ ? bound_rt_->gw : 0,
         bound_rt_ ? bound_rt_->gh : 0, guest_w_, guest_h_, st.rt[0]);
     pk.quad = sh.quad;
-    bool atest = Simple(s, kMAlphaTestEnable) != 0;
-    sh.pkey = Hash(&pk, sizeof(pk)) ^ (atest ? 0 : 0xA1FA7E57ull);
+    const auto alpha = dk::SelectAlphaTest(s, bound_ds_ != nullptr);
+    // Particle quad list with position, diffuse colour and one texture coordinate.
+    st.particle = alpha == dk::AlphaTest::PositiveEarly && prim == 8 && a.regs == 0x209 &&
+        pk.programmable && pk.tex_modes == 1 && pk.count == 0x11101 && pk.rgb_in[0] == 0xC8C40000 &&
+        pk.a_in[0] == 0xD8D41010 && pk.rgb_out[0] == 0xC0 && pk.a_out[0] == 0xC0 && !pk.final_abcd && !pk.final_efg;
+    sh.pkey = Hash(&pk, sizeof(pk)) ^ (uint64_t(alpha) * 0xA1FA7E57ull);
     if (last_ps_ && last_ps_key_ == sh.pkey) {
         sh.ps = last_ps_;
     } else {
@@ -2160,7 +2168,7 @@ void DekoBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t c
             sh.ps = pit->second;
         } else {
             auto t = StatsStart();
-            sh.ps = shaders_.Get(ShaderCache::kFragment, dk::PixelGlsl(pk, atest));
+            sh.ps = shaders_.Get(ShaderCache::kFragment, dk::PixelGlsl(pk, alpha));
             pshaders_[sh.pkey] = sh.ps;
             if (stats_) {
                 perf_.compile += Ms(t);

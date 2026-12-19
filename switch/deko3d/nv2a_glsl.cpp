@@ -706,8 +706,21 @@ std::string FixedVertexGlsl(uint16_t regs, bool pretransformed, uint64_t decode,
     return s;
 }
 
-std::string PixelGlsl(const PixelKey& k, bool alpha_test) {
+AlphaTest SelectAlphaTest(const State& s, bool depth_bound) {
+    const auto simple = [&](uint32_t method) { return s.simple[method >> 2]; };
+    if (!simple(kMAlphaTestEnable) || simple(kMAlphaFunc) == 0x207) return AlphaTest::Disabled;
+    if (simple(kMAlphaFunc) != 0x204 || (simple(kMAlphaRef) & 0xFF)) return AlphaTest::Dynamic;
+
+    // The smoke and fire quads depth-test against the scene. Moving that test
+    // before discard must not write depth/stencil or count transparent samples.
+    if (depth_bound && s.rs[kRsZEnable] && simple(kMBlendEnable) && !simple(kMZWriteEnable) &&
+        !s.rs[kRsStencilEnable] && !simple(kMCountEnable)) return AlphaTest::PositiveEarly;
+    return AlphaTest::Positive;
+}
+
+std::string PixelGlsl(const PixelKey& k, AlphaTest mode) {
     std::string s = kCommon;
+    if (mode == AlphaTest::PositiveEarly) s += "layout(early_fragment_tests) in;\n";
     s += R"(layout(location = 0) in vec4 i_d0;
 layout(location = 1) in vec4 i_d1;
 layout(location = 2) in vec4 i_b0;
@@ -789,8 +802,9 @@ layout(location = 0) out vec4 o_color;
         body += "cur.rgb = sat(cur.rgb + v1.rgb);\n";
         body += "vec4 outc = vec4(mix(fogin.rgb, cur.rgb, fogin.a), cur.a);\n";
     }
-    // a discard anywhere in the shader moves the depth test after it for every draw using it: only with the test on
-    if (alpha_test) body += "alphatest(outc.a);\n";
+    if (mode == AlphaTest::Dynamic) body += "alphatest(outc.a);\n";
+    if (mode == AlphaTest::Positive || mode == AlphaTest::PositiveEarly)
+        body += "if (int(round(outc.a * 255.0)) <= 0) discard;\n";
     body += "outc.rgb = sat(outc.rgb);\no_color = outc;\n}\n";
     s += body;
     return s;
