@@ -2714,17 +2714,21 @@ void DekoBackend::DynamicResolution(double gpu_ms) {
     dyn_ms_ += gpu_ms;
     ++dyn_frames_;
     const bool burst = over_budget_ >= 4;
-    if (!burst && dyn_frames_ < 15) return;
-    double avg = burst ? burst_ms_ / over_budget_ : dyn_ms_ / dyn_frames_;
+    // Let an over-budget streak finish before making a normal adjustment.
+    // Otherwise a streak across frame 15 can cut the scale twice.
+    if (!burst && (dyn_frames_ < 15 || over_budget_)) return;
+    const double avg = burst ? burst_ms_ / over_budget_ : dyn_ms_ / dyn_frames_;
     dyn_ms_ = 0;
     dyn_frames_ = 0;
-    if (burst) {
-        over_budget_ = 0;
-        burst_ms_ = 0;
-    }
-    if (avg <= dyn_target_ && avg >= dyn_target_ * 0.85) return;
-    float want = dyn_ * float(std::sqrt(dyn_target_ * 0.93 / avg));
-    want = std::clamp(want, dyn_ - (burst ? 0.125f : 0.05f), dyn_ + 0.05f);
+    over_budget_ = 0;
+    burst_ms_ = 0;
+
+    // Hold near 15 ms (14.25–15.75), leaving room below the 60 Hz budget.
+    // Only sustained overruns need the extra margin of the fast downshift.
+    if (!burst && std::abs(avg - dyn_target_) <= 0.75) return;
+    const double target = burst ? dyn_target_ * 0.93 : dyn_target_;
+    float want = dyn_ * float(std::sqrt(target / avg));
+    want = std::clamp(want, dyn_ - (burst ? 8 : 3) / 64.0f, dyn_ + 4 / 64.0f);
     want = std::clamp(std::round(want * 64.0f) / 64.0f, 0.75f, 1.0f);
     if (want != dyn_) LOG_FIRST(64, "deko3d: dynamic resolution %.3f (gpu %.2f ms)", want, avg);
     dyn_ = want;

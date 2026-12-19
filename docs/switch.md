@@ -30,9 +30,12 @@ cannot access guest memory directly. The renderer can read eligible vertices
 from GPU-mappable guest RAM when the loader provides a suitable mapping.
 
 Guest render commands are captured and processed by a render thread. Main targets
-scale up to 1280x720 with dynamic resolution; smaller glow and shadow targets keep
-their guest sizes. Depth-alias copies preserve depth for effects such as streetlight
-shafts. Translated shaders are compiled with UAM and cached under
+scale between 960x540 and 1280x720. Smaller glow and shadow targets keep their
+guest sizes. The renderer normally averages 15 GPU samples and holds the current
+scale between 14.25 and 15.75 ms. Four consecutive samples over the 60 Hz
+budget trigger a faster reduction, even across a sampling window boundary.
+Depth-alias copies preserve depth for effects such as streetlight shafts.
+Translated shaders are compiled with UAM and cached under
 `sdmc:/switch/black/shaders`.
 
 The handheld APM profile is `0x92220007`; docked mode uses Horizon's policy.

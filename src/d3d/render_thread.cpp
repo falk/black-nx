@@ -106,31 +106,27 @@ size_t ResourceSlot(uint32_t header) { return ((header >> 4) ^ (header >> 10)) &
 
 // bytes of the simple render states from method first to method last
 size_t SimpleBytes(uint32_t first, uint32_t last) { return size_t(last - first) + sizeof(uint32_t); }
-std::vector<Range> StateRanges() {
-    static const State s;
-    return {
-        {At(s, &s.simple[kMAlphaTestEnable >> 2]), SimpleBytes(kMAlphaTestEnable, kMDepthOffset), d3d::kSimpleChanged},
-        {At(s, &s.simple[kMPsConstant0 >> 2]), SimpleBytes(kMPsConstant0, kMPsAlphaOutputs - 4), d3d::kSimpleChanged},
-        {At(s, &s.simple[kMPsFinalConstant0 >> 2]), SimpleBytes(kMPsFinalConstant0, kMPsFinalConstant1), d3d::kSimpleChanged},
-        {At(s, &s.rs), At(s, &s.textures) - At(s, &s.rs)},
-        {At(s, &s.index_buffer), At(s, &s.vs) - At(s, &s.index_buffer)},
-        {At(s, &s.vsc), sizeof(s.vsc)},
-        {At(s, &s.psc), At(s, &s.rt) - At(s, &s.psc), d3d::kPixelChanged | d3d::kViewChanged},
-        {At(s, &s.scissor_count), At(s, &s.transforms) - At(s, &s.scissor_count), d3d::kViewChanged},
-        {At(s, &s.light_enable), sizeof(State) - At(s, &s.light_enable)},
-    };
-}
 
-// the fixed function vertex state: transforms, material and lights, read by draws without a vertex program only, so
-// sent with those (a vertex program draw leaves them as last sent; the next fixed function draw sends what changed)
-std::vector<Range> FixedRanges() {
-    static const State s;
-    return {
-        {At(s, &s.transforms[2]), 2 * sizeof(s.transforms[0]), d3d::kTransformsChanged},
-        {At(s, &s.transforms[16]), 4 * sizeof(s.transforms[0]), d3d::kTransformsChanged},
-        {At(s, &s.transforms[256]), sizeof(s.transforms[0]), d3d::kTransformsChanged},
-        {At(s, &s.material), At(s, &s.light_enable) - At(s, &s.material), d3d::kLightingChanged},
-    };
+// Keep the wire order explicit so a draw can dispatch the two dirty masks
+// directly, without classifying every range by its offset at runtime.
+void VisitStateRanges(const State& s, bool fixed, auto send, auto masked) {
+    send({At(s, &s.simple[kMAlphaTestEnable >> 2]), SimpleBytes(kMAlphaTestEnable, kMDepthOffset), d3d::kSimpleChanged});
+    send({At(s, &s.simple[kMPsConstant0 >> 2]), SimpleBytes(kMPsConstant0, kMPsAlphaOutputs - 4), d3d::kSimpleChanged});
+    send({At(s, &s.simple[kMPsFinalConstant0 >> 2]), SimpleBytes(kMPsFinalConstant0, kMPsFinalConstant1), d3d::kSimpleChanged});
+    masked({At(s, &s.rs), At(s, &s.textures) - At(s, &s.rs)}, d3d::g_rs_dirty);
+    send({At(s, &s.index_buffer), At(s, &s.vs) - At(s, &s.index_buffer)});
+    masked({At(s, &s.vsc), sizeof(s.vsc)}, d3d::g_vsc_dirty);
+    send({At(s, &s.psc), At(s, &s.rt) - At(s, &s.psc), d3d::kPixelChanged | d3d::kViewChanged});
+    send({At(s, &s.scissor_count), At(s, &s.transforms) - At(s, &s.scissor_count), d3d::kViewChanged});
+    send({At(s, &s.light_enable), sizeof(State) - At(s, &s.light_enable)});
+
+    // Clears and programmable draws leave these changes pending until
+    // the next draw that uses the fixed-function vertex pipeline.
+    if (!fixed) return;
+    send({At(s, &s.transforms[2]), 2 * sizeof(s.transforms[0]), d3d::kTransformsChanged});
+    send({At(s, &s.transforms[16]), 4 * sizeof(s.transforms[0]), d3d::kTransformsChanged});
+    send({At(s, &s.transforms[256]), sizeof(s.transforms[0]), d3d::kTransformsChanged});
+    send({At(s, &s.material), At(s, &s.light_enable) - At(s, &s.material), d3d::kLightingChanged});
 }
 
 constexpr size_t kPiece = 64;  // bytes compared and sent at once
@@ -182,9 +178,9 @@ class Threaded final : public Backend {
 public:
 #ifdef _WIN32
     Threaded(std::unique_ptr<Backend> inner, bool live, app::Renderer renderer)
-        : inner_(std::move(inner)), live_(live), renderer_(renderer), ranges_(StateRanges()), fixed_(FixedRanges()) {
+        : inner_(std::move(inner)), live_(live), renderer_(renderer) {
 #else
-    explicit Threaded(std::unique_ptr<Backend> inner) : inner_(std::move(inner)), ranges_(StateRanges()), fixed_(FixedRanges()) {
+    explicit Threaded(std::unique_ptr<Backend> inner) : inner_(std::move(inner)) {
 #endif
         ring_ = mem::AllocSystem(kHeaderRing, 64);
         cur_ = NewBatch();
@@ -564,25 +560,30 @@ private:
     }
 
     // a field of the render thread's State, when it differs from what was sent
-    void Delta(const void* field, const void* value, size_t n) {
-        uint8_t* sent = reinterpret_cast<uint8_t*>(&sent_) + At(sent_, field);
-        if (Same(sent, static_cast<const uint8_t*>(value), n)) return;
-        StoreDelta(field, value, n);
+    void Delta(void* field, const void* value, size_t n) {
+        if (!Same(static_cast<const uint8_t*>(field), static_cast<const uint8_t*>(value), n))
+            StoreDelta(field, value, n);
     }
 
-    // SendRange already compared a full piece; avoid scanning changed bytes twice.
-    void StoreDelta(const void* field, const void* value, size_t n) {
-        uint8_t* sent = reinterpret_cast<uint8_t*>(&sent_) + At(sent_, field);
-        std::memcpy(sent, value, n);
-        uint32_t head[2] = {uint32_t(At(sent_, field)), uint32_t(n)};
-        const size_t at = cur_->Append(8 + n);
-        std::memcpy(cur_->bytes.data() + at, head, 8);
-        std::memcpy(cur_->bytes.data() + at + 8, value, n);
+    // SendRange already compared the bytes. Update both copies in one pass.
+    void StoreDelta(void* field, const void* value, size_t n) {
+        const uint32_t head[2] = {uint32_t(At(sent_, field)), uint32_t(n)};
+        const size_t at = cur_->Append(sizeof(head) + n);
+        uint8_t* out = cur_->bytes.data() + at;
+        std::memcpy(out, head, sizeof(head));
+        // Inline both copies for full pieces and the common 16-byte bindings.
+        auto copy = [&](size_t bytes) {
+            std::memcpy(field, value, bytes);
+            std::memcpy(out + sizeof(head), value, bytes);
+        };
+        if (n == kPiece) copy(kPiece);
+        else if (n == 16) copy(16);
+        else copy(n);
     }
 
     // the pieces of a range that changed, the last one shorter when the range ends inside it
     void SendRange(const uint8_t* now, const Range& r) {
-        const uint8_t* sent = reinterpret_cast<const uint8_t*>(&sent_);
+        uint8_t* sent = reinterpret_cast<uint8_t*>(&sent_);
         size_t off = r.off;
         size_t end = r.off + r.len;
         for (; off + kPiece <= end; off += kPiece) {
@@ -595,7 +596,7 @@ private:
     // draw: only the pieces the HLE wrote since the last capture are compared (d3d/vsc_dirty.h), a clean piece being
     // equal to the sent copy. BLACK_CAPTURE_CHECK=1 compares clean pieces too and counts missed writes.
     void SendMasked(const uint8_t* now, const Range& r, uint64_t& dirty_mask, uint32_t pieces) {
-        const uint8_t* sent = reinterpret_cast<const uint8_t*>(&sent_);
+        uint8_t* sent = reinterpret_cast<uint8_t*>(&sent_);
         const uint64_t dirty = mask_ ? dirty_mask : ~0ull;  // BLACK_VSC_MASK=0: every piece compared, as before
         if (!dirty && !check_) return;
         dirty_mask = 0;
@@ -639,20 +640,12 @@ private:
             }
             SendRange(now, r);
         };
-        for (const Range& r : ranges_) {
-            if (r.off == vsc_off_) SendMasked(now, r, d3d::g_vsc_dirty, d3d::kVscPieces);
-            else if (r.off == rs_off_) SendMasked(now, r, d3d::g_rs_dirty, uint32_t(r.len / kPiece));
-            else send(r);
-        }
-        // Clear and the like read none of it; a draw with a vertex program neither
-        bool prog = (s.vs_handle & 1) && s.vs && !s.vs->program.empty();
-        if (drawing && !prog) {
-            if ((changes & d3d::kFixedChanges) || check_)
-                for (const Range& r : fixed_) send(r);
-            d3d::g_state_changes = 0;
-        } else {
-            d3d::g_state_changes &= d3d::kFixedChanges;
-        }
+        const bool fixed = drawing && !((s.vs_handle & 1) && s.vs && !s.vs->program.empty());
+        const bool send_fixed = fixed && ((changes & d3d::kFixedChanges) || check_);
+        VisitStateRanges(s, send_fixed, send, [&](const Range& r, uint64_t& dirty) {
+            if (dirty || !mask_ || check_) SendMasked(now, r, dirty, uint32_t(r.len / kPiece));
+        });
+        d3d::g_state_changes &= (fixed ? 0u : d3d::kFixedChanges);
         auto bindings = [&](auto& sent, auto current) {
             for (auto& h : current)
                 if (h) h = Header(h, drawing);
@@ -801,8 +794,6 @@ private:
     uint32_t height_ = 0;
     std::vector<uint8_t> ramp_;
 #endif
-    std::vector<Range> ranges_;
-    std::vector<Range> fixed_;
 
     // the title's thread
     struct HeaderCopy {
@@ -823,8 +814,6 @@ private:
     uint64_t ring_pos_ = 0;
     Batch* cur_ = nullptr;
     State sent_;  // the state as the render thread will have it
-    const size_t vsc_off_ = At(sent_, &sent_.vsc);
-    const size_t rs_off_ = At(sent_, &sent_.rs);
     const bool check_ = [] {
         const char* e = std::getenv("BLACK_CAPTURE_CHECK");
         return e && *e == '1';

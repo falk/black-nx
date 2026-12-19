@@ -330,10 +330,11 @@ static void ParticleBatch(X86Context& __restrict ctx, uint8_t* base) {
                         st(0xF0, clip);
                         st(0x10, clip);
                         edx = Bits(clip[3]);
-                        x0 = Scalar(F32(view, 0x40));
+                        const float nearZ = F32(view, 0x40);
                         x5 = Scalar(clip[2]);  // w
                         exit = 1;
-                        if (Jnb(x0[0], x5[0]) || Jnb(x5[0], F32(view, 0x44))) {
+                        if (Jnb(nearZ, x5[0]) || Jnb(x5[0], F32(view, 0x44))) {
+                            x0 = Scalar(nearZ);
                             Count(kDepthCulled);
                             break;
                         }
@@ -342,30 +343,19 @@ static void ParticleBatch(X86Context& __restrict ctx, uint8_t* base) {
                         // Compute all four planes together, keeping the guest exit order.
                         const f4 margins = {marginX, marginY, marginX + x7[0], marginY + x7[0]};
                         const f4 bounds = MulExact(margins, x5[0]);
-                        x4 = Scalar(clip[0]);
-                        x0 = Scalar(bounds[0]);
-                        x1 = Scalar(0.0f - x0[0]);
-                        if (Jnb(x1[0], x4[0])) {
+                        // On a side exit the guest retains the failing bound in XMM0 and the last
+                        // negated bound in XMM1. Surviving particles overwrite both registers.
+                        auto rejectSide = [&](unsigned plane) {
+                            x0 = Scalar(bounds[plane]);
+                            x1 = Scalar(0.0f - bounds[plane == 0 ? 0 : 1]);
+                            x4 = Scalar(clip[0]);
+                            if (plane != 0) x3 = Scalar(clip[1]);
                             Count(kSideCulled);
-                            break;
-                        }
-                        x0 = Scalar(bounds[1]);
-                        x3 = Scalar(clip[1]);
-                        x1 = Scalar(0.0f - x0[0]);
-                        if (Jnb(x1[0], x3[0])) {
-                            Count(kSideCulled);
-                            break;
-                        }
-                        x0 = Scalar(bounds[2]);
-                        if (Jnb(x4[0], x0[0])) {
-                            Count(kSideCulled);
-                            break;
-                        }
-                        x0 = Scalar(bounds[3]);
-                        if (Jnb(x3[0], x0[0])) {
-                            Count(kSideCulled);
-                            break;
-                        }
+                        };
+                        if (Jnb(0.0f - bounds[0], clip[0])) { rejectSide(0); break; }
+                        if (Jnb(0.0f - bounds[1], clip[1])) { rejectSide(1); break; }
+                        if (Jnb(clip[0], bounds[2])) { rejectSide(2); break; }
+                        if (Jnb(clip[1], bounds[3])) { rejectSide(3); break; }
 
                         // the colour keys either side of the age
                         esi = X86_MEM32(ebp + 0xC);
@@ -386,8 +376,8 @@ static void ParticleBatch(X86Context& __restrict ctx, uint8_t* base) {
                         x0[0] = SMul(x0[0], x6[0]);
                         x1 = Lane0(x7, x7[0] / x5[0]);  // 1 / w
                         x0[0] = SAdd(x0[0], x2[0]);
-                        x4[0] = SMul(x4[0], x1[0]);
-                        x3[0] = SMul(x3[0], x1[0]);
+                        x4 = Scalar(SMul(clip[0], x1[0]));
+                        x3 = Scalar(SMul(clip[1], x1[0]));
                         mf(0x10) = x4[0];
                         mf(0x14) = x3[0];
                         x0[0] = SMul(x0[0], F32(base, eax + 0x28));

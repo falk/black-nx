@@ -27,9 +27,31 @@ def function(signature):
 start = source.index('#ifdef __SWITCH__\n// the bits')
 start = min(start, source.index('constexpr size_t kPiece ='))
 end = source.index('\nusing Clock', start)
-functions = '\n'.join(function(s) for s in [
-    'size_t At(', 'size_t SimpleBytes(', 'std::vector<Range> StateRanges(', 'std::vector<Range> FixedRanges('
-])
+functions = function('size_t At(') + '\n' + function('size_t SimpleBytes(')
+range_members = ''
+if 'void VisitStateRanges(' in source:
+    functions += '\n' + function('void VisitStateRanges(') + '''
+std::vector<Range> AllRanges() {
+    static const State s;
+    std::vector<Range> ranges;
+    auto add = [&](const Range& r, auto&...) { ranges.push_back(r); };
+    VisitStateRanges(s, true, add, add);
+    return ranges;
+}
+'''
+else:
+    # Also replay older --source revisions with separate range vectors.
+    functions += '\n' + function('std::vector<Range> StateRanges(') + '\n' + function('std::vector<Range> FixedRanges(') + '''
+std::vector<Range> AllRanges() {
+    auto ranges = StateRanges(), fixed = FixedRanges();
+    ranges.insert(ranges.end(), fixed.begin(), fixed.end());
+    return ranges;
+}
+'''
+    range_members = '''
+    std::vector<Range> ranges_ = StateRanges(), fixed_ = FixedRanges();
+    const size_t vsc_off_ = At(sent_, &sent_.vsc), rs_off_ = At(sent_, &sent_.rs);
+'''
 if 'size_t ResourceSlot(' in source:
     functions += '\n' + function('size_t ResourceSlot(')
 if 'bool SameHeader(' in source:
@@ -129,9 +151,8 @@ void* HostPtr(uint32_t p) { return ::HostPtr(p); }
 }
 constexpr uint32_t kHeaderBytes = 20, kHeaderSlot = 32, kHeaderRing = 1u << 20;
 struct HeaderCapture : Capture {
-""" + source[source.index('    struct HeaderCopy {'):source.index('    uint32_t ring_ = 0;')] + """
-    std::vector<Range> ranges_ = StateRanges(), fixed_ = FixedRanges();
-    const size_t vsc_off_ = At(sent_, &sent_.vsc), rs_off_ = At(sent_, &sent_.rs);
+    static constexpr bool stats_ = true;
+""" + source[source.index('    struct HeaderCopy {'):source.index('    uint32_t ring_ = 0;')] + range_members + """
     uint32_t ring_ = 0x10000;
     uint64_t ring_pos_ = 0, header_copies_ = 0;
 """ + '\n'.join(function(s) for s in ['uint32_t Scratch(', 'uint32_t Header(', 'void SendState(']) + '\n};\n'

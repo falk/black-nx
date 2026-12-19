@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <random>
 #include <vector>
 X86_EXTERN_FUNC(sub_0015B380);
@@ -86,6 +87,7 @@ int main(int argc, char**) {
     if (!CheckRotatingQuad(a, b)) return 1;
     std::mt19937 rng(93817);
     uint64_t built = 0;
+    unsigned boundary = 0;
     for (unsigned t = 0; t < 2000; ++t) {
         uint8_t* base = a.data();
         std::memset(base + 0x800000, 0, 0x4000);
@@ -135,6 +137,16 @@ int main(int argc, char**) {
             X86_MEMF32(p + 0x1C) = .1f;
             X86_MEMF32(p + 0x20) = .75f; X86_MEMF32(p + 0x24) = .1f;
             X86_MEMF32(p + 0x28) = .5f; X86_MEMF32(p + 0x2C) = 1;
+            // A single particle leaves the rejected plane's XMM values visible.
+            // Use different X/Y margins and include ties at opposite corners.
+            if (!varied && count == 1) {
+                constexpr float edges[][2] = {{-2, 0}, {0, -1}, {4, 0}, {0, 3}, {-2, -1}, {4, 3}};
+                const auto& xy = edges[boundary++ % std::size(edges)];
+                X86_MEMF32(view + 0x64) = .5f;
+                X86_MEMF32(p) = xy[0];
+                X86_MEMF32(p + 4) = xy[1];
+                X86_MEMF32(p + 8) = 2;
+            }
             if (varied) {
                 X86_MEMF32(p + 0x10) = float(int(rng() % 32) - 16) / 8;
                 X86_MEMF32(p + 0x14) = float(int(rng() % 32) - 16) / 8;

@@ -17,6 +17,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <map>
@@ -1450,6 +1451,12 @@ void ApplyImmediateMethod(uint32_t m, uint32_t v) {
 uint32_t PackQuadRun(uint32_t p, uint32_t end) {
     constexpr uint32_t mask = (1u << 3) | (1u << 9) | 1u;
     constexpr uint32_t stride = 10 * sizeof(uint32_t);
+    // Match ApplyImmediateMethod's division exactly for every colour byte.
+    static constexpr auto channel = [] {
+        std::array<float, 256> values{};
+        for (unsigned i = 0; i < values.size(); ++i) values[i] = float(i) / 255.0f;
+        return values;
+    }();
     if (g_im_prim != 8 || (g_im_mask && g_im_mask != mask) || g_im_check) return p;
     uint32_t next = p;
     while (end - next >= stride && R32(next) == 0x4194c && R32(next + 8) == 0x818c8 &&
@@ -1463,7 +1470,10 @@ uint32_t PackQuadRun(uint32_t p, uint32_t end) {
     for (; p != next; p += stride, dst += 12) {
         std::memcpy(dst, HostPtr(p + 24), 16);
         const uint32_t colour = R32(p + 4);
-        for (int c = 0; c < 4; ++c) dst[4 + c] = (colour >> (c * 8) & 255) / 255.0f;
+        dst[4] = channel[colour & 255];
+        dst[5] = channel[(colour >> 8) & 255];
+        dst[6] = channel[(colour >> 16) & 255];
+        dst[7] = channel[colour >> 24];
         std::memcpy(dst + 8, HostPtr(p + 12), 8);
         dst[10] = 0;
         dst[11] = 1;

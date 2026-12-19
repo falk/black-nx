@@ -82,11 +82,14 @@ static void CheckDraws() {
     draw.tss[3][31] ^= 1;
     draw.simple[kMAlphaTestEnable >> 2] ^= 1;
     draw.transforms[2][0] += 1;
+    draw.index_data ^= 4;
+    draw.light_enable ^= 1;
     fast.SendState(draw, false);
-    if (fast.sent_.simple != draw.simple || fast.sent_.tss != draw.tss ||
+    if (fast.check_bad_ != 2 || fast.sent_.simple != draw.simple || fast.sent_.tss != draw.tss ||
+        fast.sent_.index_data != draw.index_data || fast.sent_.light_enable != draw.light_enable ||
         fast.sent_.transforms[2] == draw.transforms[2]) std::abort();
     fast.SendState(draw, true);
-    if (fast.sent_.transforms[2] != draw.transforms[2]) std::abort();
+    if (fast.check_bad_ != 3 || fast.sent_.transforms[2] != draw.transforms[2]) std::abort();
     g_state = {};
     std::puts("PASS 4096 draw and clear captures against full scans, including shader and resource changes");
 }
@@ -143,23 +146,49 @@ int main() {
         W32(8, 0x400818c8);
         if (PackQuadRun(0, 160) || g_im_count != 4) std::abort();
         std::puts("PASS quad runs, truncated packets, final attributes and nonincrementing fallback");
+
+        // Append a run that exercises every byte value in each channel, in different orders.
+        constexpr uint32_t start = 0x4000, end = start + 256 * sizeof(vertex);
+        for (unsigned i = 0; i < 256; ++i) {
+            uint32_t p = start + i * sizeof(vertex);
+            std::memcpy(HostPtr(p), vertex, sizeof(vertex));
+            W32(p + 4, (i * 0x01010101u) ^ 0xff804000u);
+        }
+        if (PackQuadRun(start, end) != end || g_im_count != 260 || g_im_packed.size() != 260 * 12) std::abort();
+        for (unsigned i = 0; i < 4; ++i)
+            if (std::memcmp(g_im_packed.data() + i * 12, expected, sizeof(expected))) std::abort();
+        for (unsigned i = 0; i < 256; ++i) {
+            const float rgba[] = {i / 255.f, (i ^ 64) / 255.f, (i ^ 128) / 255.f, (i ^ 255) / 255.f};
+            if (std::memcmp(g_im_packed.data() + (4 + i) * 12 + 4, rgba, sizeof(rgba))) std::abort();
+            if (i == 255 && std::memcmp(g_im_attr + 12, rgba, sizeof(rgba))) std::abort();
+        }
+        std::puts("PASS quad append and all 256 colour values per channel");
     }
-    DekoBackend resolution;
-    for (unsigned frame = 0; frame < 11; ++frame) resolution.DynamicResolution(12);
-    resolution.DynamicResolution(20);
-    resolution.DynamicResolution(12);
-    for (unsigned frame = 0; frame < 3; ++frame) resolution.DynamicResolution(18);
-    if (resolution.dyn_ != 1) std::abort();
-    resolution.DynamicResolution(18);
-    if (resolution.dyn_ != 0.875f) std::abort();
-    for (unsigned frame = 0; frame < 60; ++frame) resolution.DynamicResolution(24);
-    if (resolution.dyn_ != .75f) std::abort();
-    for (unsigned frame = 0; frame < 90; ++frame) resolution.DynamicResolution(10);
-    if (resolution.dyn_ != 1) std::abort();
-    resolution.dyn_target_ = 0;
-    for (unsigned frame = 0; frame < 60; ++frame) resolution.DynamicResolution(30);
-    if (resolution.dyn_ != 1) std::abort();
-    std::puts("PASS GPU burst response, recovery, bounds and fixed resolution");
+    {
+        DekoBackend resolution;
+        auto frames = [&](unsigned count, double ms) {
+            for (unsigned i = 0; i < count; ++i) resolution.DynamicResolution(ms);
+            return resolution.dyn_;
+        };
+        // The grey Lite's four combat downshifts were triggered by these window averages.
+        for (double ms : {15.16, 15.18, 15.15, 15.30, 15.75})
+            if (frames(15, ms) != 1) std::abort();
+        if (frames(14, 16) != 1 || frames(1, 16) != 62 / 64.f) std::abort();
+        if (frames(15, 14.25) != 62 / 64.f || frames(15, 14) != 1) std::abort();
+
+        // An isolated spike is harmless. A burst straddling a window boundary
+        // must only trigger one reduction, on its fourth over-budget sample.
+        frames(11, 12);
+        frames(1, 20);
+        if (frames(3, 12) != 1) std::abort();
+        frames(12, 15.5);
+        if (frames(3, 18) != 1 || frames(1, 18) != .875f) std::abort();
+        if (frames(4, 24) != .75f || frames(60, 24) != .75f) std::abort();
+        if (frames(15, 12) != .8125f || frames(45, 12) != 1) std::abort();
+        resolution.dyn_target_ = 0;
+        if (frames(60, 30) != 1) std::abort();
+        std::puts("PASS resolution stability, sustained load, burst across windows, recovery and fixed mode");
+    }
     State glow_state{};
     PixelKey glow_key{};
     TextureDesc glow_texture{};
@@ -237,9 +266,7 @@ int main() {
     std::puts("PASS guest projection fields and renderer screen offsets agree after initialization and updates");
     Capture c;
     State current{}, replay{};
-    auto ranges = StateRanges();
-    auto fixed = FixedRanges();
-    ranges.insert(ranges.end(), fixed.begin(), fixed.end());
+    const auto ranges = AllRanges();
     std::mt19937 rng(616703);
     {
         Capture masked, reference;
