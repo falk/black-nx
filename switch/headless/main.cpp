@@ -104,6 +104,9 @@ int main(int argc, char** argv) {
 #if defined(BLACK_ROI_BUILD) || defined(BLACK_PROF_BUILD)
     setenv("BLACK_SKIP_FILMS", "1", 0);
 #endif
+    // guest memory in 2 MB blocks: the runtime's default lands most of it on 4 KB pages, whose TLB misses cost the game
+    // thread about 0.5 ms a frame in the opening street on the Lite. XBE_MEM_BLOCKS=0 restores those
+    setenv("XBE_MEM_BLOCKS", "1", 0);
     chdir(kRoot);
     std::string game = std::string(kRoot) + "/game";
     setenv("GAME_DIR", game.c_str(), 1);
