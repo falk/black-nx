@@ -44,6 +44,7 @@ docker run --rm --network none --user "$user" "${inputs[@]}" \
     # The recompiler leaves unchanged files untouched, so mtimes cannot
     # tell us if the inputs changed or if part of the translation is missing.
     stamp=generated/translation.sha256
+    bash switch/recomp.sh -c -s /opt/xbe-sdk -t /opt/tools/xbe_recomp
     if [[ ! -s $stamp ]] || ! sha256sum --check --status "$stamp" 2>/dev/null; then
         echo "Translating assets/default.xbe..."
         if ! bash switch/recomp.sh -s /opt/xbe-sdk -t /opt/tools/xbe_recomp > /tmp/translation.log 2>&1; then
@@ -51,7 +52,7 @@ docker run --rm --network none --user "$user" "${inputs[@]}" \
             echo "Translation failed. Check that assets/default.xbe is from the USA release. Keep config/game.toml in place." >&2
             exit 1
         fi
-        sha256sum assets/default.xbe config/game.toml tools/mmx2c.py switch/recomp.sh \
+        sha256sum assets/default.xbe generated/game.toml tools/mmx2c.py switch/recomp.sh \
             /opt/tools/recompiler.cmake /opt/tools/xbe_recomp generated/game/*.{h,cpp,inc} > "$stamp.tmp"
         mv "$stamp.tmp" "$stamp"
     fi
