@@ -626,7 +626,7 @@ private:
         float hw[4] = {}, hh[4] = {};                       // its image's size
         bool blur[4] = {};
         bool align_glow = false;
-        bool particle = false;
+        bool native_filter = false;
     };
     uint32_t StageSampler(const State& s, int i, bool clamp, uint32_t min_aniso, bool shadow);
     void BindTexture(const State& s, int i, Stage& st);
@@ -1711,7 +1711,7 @@ void DekoBackend::SetSamplersAndTextures(const State& s, const Assembled& a, con
         else Hazard(const_cast<Img&>(*img), Access::Sample);
         // Screen-facing smoke and fire use the game's own filter. The extra
         // anisotropy for surfaces at a slant is wasted on overlapping sprites.
-        const uint32_t min_aniso = st.rt[i] || (i == 0 && st.particle) ? 1u : aniso_;
+        const uint32_t min_aniso = st.rt[i] || (i == 0 && st.native_filter) ? 1u : aniso_;
         const uint32_t slot = StageSampler(s, i, clamp, min_aniso, st.info[i].shadow);
         handles[i] = dkMakeTextureHandle(img->desc, slot);
     }
@@ -2154,11 +2154,9 @@ void DekoBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t c
     st.align_glow = IsGlowComposite(s, pk, st.desc[0], prim, count, bound_rt_ ? bound_rt_->gw : 0,
         bound_rt_ ? bound_rt_->gh : 0, guest_w_, guest_h_, st.rt[0]);
     pk.quad = sh.quad;
-    const auto alpha = dk::SelectAlphaTest(s, bound_ds_ != nullptr);
-    // Particle quad list with position, diffuse colour and one texture coordinate.
-    st.particle = alpha == dk::AlphaTest::PositiveEarly && prim == 8 && a.regs == 0x209 &&
-        pk.programmable && pk.tex_modes == 1 && pk.count == 0x11101 && pk.rgb_in[0] == 0xC8C40000 &&
-        pk.a_in[0] == 0xD8D41010 && pk.rgb_out[0] == 0xC0 && pk.a_out[0] == 0xC0 && !pk.final_abcd && !pk.final_efg;
+    const bool bc = prim == 8 && st.img[0] && !st.rt[0] && Format(st.desc[0].format).compressed;
+    const auto [alpha, native_filter] = dk::SelectPixelMode(s, pk, prim, a.regs, bound_ds_ != nullptr, bc);
+    st.native_filter = native_filter;
     sh.pkey = Hash(&pk, sizeof(pk)) ^ (uint64_t(alpha) * 0xA1FA7E57ull);
     if (last_ps_ && last_ps_key_ == sh.pkey) {
         sh.ps = last_ps_;

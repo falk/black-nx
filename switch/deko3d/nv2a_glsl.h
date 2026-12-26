@@ -18,7 +18,7 @@
 namespace gpu::dk {
 
 // raised with every change to the GLSL these functions write: compiled shaders are cached per version
-constexpr uint32_t kGeneratorVersion = 4;
+constexpr uint32_t kGeneratorVersion = 5;
 
 // TexInfo flag (bit 0, a backend's own): a target drawn in part this frame (dynamic resolution), reads clamped to it
 constexpr uint8_t kTexPart = 1;
@@ -28,8 +28,13 @@ std::string VertexProgramGlsl(const std::vector<uint32_t>& program, uint16_t reg
 std::string FixedVertexGlsl(uint16_t regs, bool pretransformed, uint64_t decode, const FixedKey& f, bool quad);
 // Positive compares the guest's rounded alpha byte against zero. PositiveEarly
 // also rejects occluded fragments before the shader samples the texture.
-enum class AlphaTest { Disabled, Dynamic, Positive, PositiveEarly };
-AlphaTest SelectAlphaTest(const State& s, bool depth_bound);
+// Particle modes use the same early depth test with the modulate combiner.
+enum class AlphaTest { Disabled, Dynamic, Positive, PositiveEarly, ParticlePositive, ParticleAlways };
+struct PixelMode {
+    AlphaTest alpha;
+    bool native_filter = false;
+};
+PixelMode SelectPixelMode(const State& s, const PixelKey& k, uint32_t prim, uint32_t regs, bool depth_bound, bool block_compressed);
 std::string PixelGlsl(const PixelKey& k, AlphaTest mode);
 
 }  // namespace gpu::dk

@@ -706,21 +706,34 @@ std::string FixedVertexGlsl(uint16_t regs, bool pretransformed, uint64_t decode,
     return s;
 }
 
-AlphaTest SelectAlphaTest(const State& s, bool depth_bound) {
+PixelMode SelectPixelMode(const State& s, const PixelKey& k, uint32_t prim, uint32_t regs, bool depth_bound, bool block_compressed) {
     const auto simple = [&](uint32_t method) { return s.simple[method >> 2]; };
-    if (!simple(kMAlphaTestEnable) || simple(kMAlphaFunc) == 0x207) return AlphaTest::Disabled;
-    if (simple(kMAlphaFunc) != 0x204 || (simple(kMAlphaRef) & 0xFF)) return AlphaTest::Dynamic;
+    const uint32_t func = simple(kMAlphaFunc);
+    if (!simple(kMAlphaTestEnable) || func == 0x207) return {AlphaTest::Disabled};
+    if ((func != 0x204 && func != 0x206) || (simple(kMAlphaRef) & 0xFF)) return {AlphaTest::Dynamic};
 
-    // The smoke and fire quads depth-test against the scene. Moving that test
-    // before discard must not write depth/stencil or count transparent samples.
-    if (depth_bound && s.rs[kRsZEnable] && simple(kMBlendEnable) && !simple(kMZWriteEnable) &&
-        !s.rs[kRsStencilEnable] && !simple(kMCountEnable)) return AlphaTest::PositiveEarly;
-    return AlphaTest::Positive;
+    // Early testing must not write depth/stencil or count transparent samples.
+    if (!depth_bound || !s.rs[kRsZEnable] || !simple(kMBlendEnable) || simple(kMZWriteEnable) ||
+        s.rs[kRsStencilEnable] || simple(kMCountEnable)) return {func == 0x204 ? AlphaTest::Positive : AlphaTest::Dynamic};
+
+    // Particle quad list with position, diffuse colour and one texture coordinate.
+    if (prim == 8 && regs == 0x209 && k.programmable && k.tex_modes == 1 && k.count == 0x11101 &&
+        k.rgb_in[0] == 0xC8C40000 && k.a_in[0] == 0xD8D41010 && k.rgb_out[0] == 0xC0 && k.a_out[0] == 0xC0) {
+        const auto& t = k.tex[0];
+        const bool plain = block_compressed && !k.quad && t.kind == kTex2D && !t.rect && !t.shadow && !t.flags;
+        if (func == 0x204 && !k.final_abcd && !k.final_efg)
+            return {plain ? AlphaTest::ParticlePositive : AlphaTest::PositiveEarly, true};
+        // This final combiner uses G = max(r0.a, 0), so GEQUAL 0 always passes.
+        if (plain && func == 0x206 && k.final_abcd == 0x130C0300 && k.final_efg == 0x1C80)
+            return {AlphaTest::ParticleAlways};
+    }
+    return {func == 0x204 ? AlphaTest::PositiveEarly : AlphaTest::Dynamic};
 }
 
 std::string PixelGlsl(const PixelKey& k, AlphaTest mode) {
     std::string s = kCommon;
-    if (mode == AlphaTest::PositiveEarly) s += "layout(early_fragment_tests) in;\n";
+    const bool particle = mode == AlphaTest::ParticlePositive || mode == AlphaTest::ParticleAlways;
+    if (particle || mode == AlphaTest::PositiveEarly) s += "layout(early_fragment_tests) in;\n";
     s += R"(layout(location = 0) in vec4 i_d0;
 layout(location = 1) in vec4 i_d1;
 layout(location = 2) in vec4 i_b0;
@@ -743,7 +756,15 @@ layout(location = 0) out vec4 o_color;
     s += "    if (misc.w == 0.0) v1 = vec4(0.0, 0.0, 0.0, 1.0);\n";
     s += "    vec4 fogin = vec4(fogcolor.rgb, sat(i_fog));\n";
     std::string body;
-    if (k.programmable) {
+    if (particle) {
+        // BC colour textures have identity scale and zero shift. Keep the
+        // projection and fog arithmetic even for nominally constant varyings.
+        body += "vec4 t0 = texture(tex0, tc0.xy / tc0.w);\n";
+        if (k.alphakill & 1) body += "if (t0.a == 0.0) discard;\n";
+        // BC1/2/3 and the saturated vertex diffuse are both nonnegative.
+        body += "vec4 outc = sat(t0 * v0);\n";
+        body += "outc.rgb = mix(fogin.rgb, outc.rgb, fogin.a);\n";
+    } else if (k.programmable) {
         for (int i = 0; i < 4; i++) body += TexFetch(k, i);
         for (int i = 0; i < 4; i++) {
             uint32_t m = (k.tex_modes >> (i * 5)) & 0x1F;
@@ -803,7 +824,7 @@ layout(location = 0) out vec4 o_color;
         body += "vec4 outc = vec4(mix(fogin.rgb, cur.rgb, fogin.a), cur.a);\n";
     }
     if (mode == AlphaTest::Dynamic) body += "alphatest(outc.a);\n";
-    if (mode == AlphaTest::Positive || mode == AlphaTest::PositiveEarly)
+    if (mode == AlphaTest::Positive || mode == AlphaTest::PositiveEarly || mode == AlphaTest::ParticlePositive)
         body += "if (int(round(outc.a * 255.0)) <= 0) discard;\n";
     body += "outc.rgb = sat(outc.rgb);\no_color = outc;\n}\n";
     s += body;
