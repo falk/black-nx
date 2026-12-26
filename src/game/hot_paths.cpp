@@ -12,6 +12,7 @@
 
 using namespace hot;
 X86_EXTERN_FUNC(__imp__sub_000205A0);
+X86_EXTERN_FUNC(__imp__sub_000D19B0);
 X86_EXTERN_FUNC(__imp__sub_000D1D10);
 X86_EXTERN_FUNC(sub_000CD040);
 
@@ -97,6 +98,19 @@ static inline f4 ExpandPosition(f4 q, float divisor, float scale, f4 offset) {
     return unit * Splat(scale) + offset;
 }
 
+#ifndef __aarch64__
+static inline float DecodeW(float w, float divisor, float cell, float scale, float& scaled) {
+    if ((Bits(w) & 0x7F800000u) == 0 && divisor == 65536.0f && cell == 500.0f && scale == 1000.0f) {
+        float out;
+        DecodeTinyW(Bits(w), &scaled, &out);
+        return out;
+    }
+    const double dw = w;
+    scaled = float(dw * cell);
+    return float(double(float(double(float(dw / divisor)) * scale)) + double(scaled));
+}
+#endif
+
 static void DecodePosition(X86Context& __restrict ctx, uint8_t* base) {
     const uint32_t frame = (ctx.esp - 4) & ~15u;  // after push ebp and the alignment
     const uint32_t s = frame - 0x20;              // esp after sub esp, 0x1C and push esi
@@ -127,17 +141,9 @@ static void DecodePosition(X86Context& __restrict ctx, uint8_t* base) {
     f4 scaled = offset3 * Splat(s84);
     f4 out = ExpandPosition(quant3, s80, s8c, scaled);
 #ifndef __aarch64__
-    const uint32_t wbits = Ld32(fp + 0x1C);
-    if ((wbits & 0x7F800000u) == 0 && s80 == 65536.0f && s84 == 500.0f && s8c == 1000.0f) {
-        float sw, ow;
-        DecodeTinyW(wbits, &sw, &ow);
-        scaled[3] = sw;
-        out[3] = ow;
-    } else {
-        const double dw = w;
-        scaled[3] = float(dw * s84);
-        out[3] = float(double(float(double(float(dw / s80)) * s8c)) + double(scaled[3]));
-    }
+    float sw;
+    out[3] = DecodeW(w, s80, s84, s8c, sw);
+    scaled[3] = sw;
 #endif
     const f4 quant = {quant3[0], quant3[1], quant3[2], w};
 
@@ -496,14 +502,201 @@ static __attribute__((flatten)) void Walk(X86Context& __restrict ctx, uint8_t* b
 X86_FUNC(sub_000CFE40) { Walk(ctx, base); }
 
 namespace {
-// Nearest ray hit over a mesh's triangle/quad index records. Keep decoded
-// vertices and the ray test in one native call instead of crossing guest call
-// boundaries for every corner. Scratch slots and return addresses remain visible.
+// Mesh ray tests work on the same triangle and quad records.
 static inline f4 GetXmm(const X86Xmm& x) {
     f4 v;
     std::memcpy(&v, &x, 16);
     return v;
 }
+// The mesh, scale factors and vertex buffer are fixed until a callback.
+// Refresh these values after each callback in the all-hits walk.
+struct MeshVertices {
+    uint32_t vertices;
+    float divisor, scale, cell;
+    f4 offset;
+
+    MeshVertices(uint8_t* base, uint32_t mesh)
+        : vertices(X86_MEM32(mesh + 4)), divisor(F32(base, 0x295D80)), scale(F32(base, 0x295D8C)),
+          cell(F32(base, 0x295D84)) {
+        offset = f4{float(int8_t(X86_MEM8(mesh + 10))), float(int8_t(X86_MEM8(mesh + 11))),
+                    float(int8_t(X86_MEM8(mesh + 12))), 0} * Splat(cell);
+    }
+
+    f4 Quant(uint8_t* base, uint32_t index) const {
+        const uint32_t v = vertices + index * 6;
+        return f4{float(X86_MEM16(v)), float(X86_MEM16(v + 2)), float(X86_MEM16(v + 4)), 0};
+    }
+};
+
+// Both mesh queries expand the first triangle as (a,b,c) and a quad's
+// second triangle as (c,b,d). Only their guest temporary slots differ.
+// Mesh and index data must be disjoint from the guest stack.
+enum class MeshQuery { Nearest, Callback };
+template <MeshQuery query>
+static inline bool MeshTriangle(X86Context& ctx, uint8_t* base, uint32_t s, const MeshVertices& mesh,
+                                uint32_t record, uint32_t ray, bool second) {
+    constexpr bool callback = query == MeshQuery::Callback;
+    uint8_t* const fp = base + s;
+    // RayTriangle overwrites all eight XMMs, the saved registers and
+    // all decoder scratch except quantized x and y. The decoder reads
+    // its fourth lane from the previous call's return-address slot.
+    f4 q = mesh.Quant(base, X86_MEM8(record + (second ? 3 : 2)));
+    StF(fp - 0x20, q[0]);
+    StF(fp - 0x1C, q[1]);
+    const float w = LdF(fp - 0x14);
+    f4 offset = mesh.offset;
+#ifdef __aarch64__
+    q[3] = w;
+    offset[3] = w * mesh.cell;
+#endif
+    f4 last = ExpandPosition(q, mesh.divisor, mesh.scale, offset);
+#ifndef __aarch64__
+    float unused;
+    last[3] = DecodeW(w, mesh.divisor, mesh.cell, mesh.scale, unused);
+#endif
+    St4(fp + (callback ? (second ? 0xC0 : 0xD0) : (second ? 0xB0 : 0xC0)), last);
+    if (second) {
+        St4(fp + 0x50, Ld4(fp + 0x70));
+    } else {
+        auto corner = [&](uint32_t index) {
+            f4 pos = ExpandPosition(mesh.Quant(base, index), mesh.divisor, mesh.scale, mesh.offset);
+            pos[3] = last[3];
+            return pos;
+        };
+        const f4 a = corner(X86_MEM8(record));
+        const f4 b = corner(X86_MEM8(record + 1));
+        St4(fp + (callback ? 0xE0 : 0x40), a);
+        St4(fp + 0x50, a);
+        St4(fp + (callback ? 0xB0 : 0xD0), b);
+        St4(fp + 0x60, b);
+    }
+    St4(fp + 0x70, last);
+    Push(ctx, base, s + (callback ? 0x88 : 0x20));
+    Push(ctx, base, s + (callback ? 0x84 : 0x38));
+    Push(ctx, base, s + (callback ? 0x80 : 0x30));
+    Push(ctx, base, s + 0x70);
+    ctx.eax = ray;
+    ctx.ecx = s + 0x50;
+    ctx.edx = s + 0x60;
+    Push(ctx, base, callback ? 0xD1A8C : 0xD1DF0);
+    RayTriangle(ctx, base);
+    ctx.esp += 16;
+    return ctx.eax & 0xff;
+}
+
+// The callback sees the point, unit normal, three corners, barycentrics
+// and record pointer at s+0x30. It can stop the walk or edit the next test.
+static __attribute__((noinline)) bool ReportMeshHit(X86Context& ctx, uint8_t* base, uint32_t s) {
+    uint8_t* const fp = base + s;
+    ctx.esi = X86_MEM32(ctx.ebp + 8);
+    ctx.edi = ctx.esi + 16;
+    const float t = LdF(fp + 0x80);
+    StF(fp + 0x14, t);
+    St32(fp + 0x10, ctx.edi);
+    const f4 start = Load4(base, ctx.esi);
+    const f4 point = VAdd(VMul(VSub(Load4(base, ctx.edi), start), Splat(t)), start);
+    St4(fp + 0x20, point);
+    St4(fp + 0x30, point);
+
+    const f4 a = Ld4(fp + 0x50);
+    const f4 ab = VSub(Ld4(fp + 0x60), a);
+    const f4 ac = VSub(Ld4(fp + 0x70), a);
+    const f4 cross = VSub(VMul(Sh<0xC9>(ab, ab), Sh<0xD2>(ac, ac)),
+                          VMul(Sh<0xD2>(ab, ab), Sh<0xC9>(ac, ac)));
+    const f4 squares = cross * cross;
+    const float length = std::sqrt(SAdd(AddPair(squares), squares[2]));
+    St4(fp + 0xA0, Lane0(squares, length));
+    ctx.eax = 0x2881C8;
+    const float one = F32(base, ctx.eax);
+    const f4 inverse = Splat(one / length);
+    const f4 normal = VMul(cross, inverse);
+    PutXmm(ctx.xmm[0], normal);
+    PutXmm(ctx.xmm[1], Lane0(Splat(one), inverse[0]));
+    PutXmm(ctx.xmm[2], inverse);
+    PutXmm(ctx.xmm[3], Sh<0x4E>(squares, squares));
+    St4(fp + 0x40, normal);
+    St32(fp + 0x90, ctx.ebx);
+    St32(fp + 0x94, 0);
+    ctx.ecx = X86_MEM32(ctx.ebp + 0x14);
+    ctx.edx = s + 0x30;
+    Push(ctx, base, ctx.ecx);
+    Push(ctx, base, ctx.edx);
+    const uint32_t target = X86_MEM32(ctx.ebp + 0x10);
+    Push(ctx, base, 0xD1BA0);
+    static uint64_t site = 0;
+    x86_icall_site(ctx, base, target, &site);
+    ctx.esp += 8;
+    return ctx.eax & 0xFF;
+}
+
+// sub_000D19B0 reports every hit in record order, until a callback returns false.
+static __attribute__((flatten)) void MeshHits(X86Context& __restrict ctx, uint8_t* base) {
+    const uint32_t e = ctx.esp, s = ((e - 4) & ~15u) - 0xF0;
+    const uint32_t ray = X86_MEM32(e + 4), mesh = X86_MEM32(e + 8);
+    auto overlaps = [&](uint32_t p, uint32_t n) {
+        return Overlap(s - 0x100, e + 20 - (s - 0x100), p, n);
+    };
+    if (overlaps(mesh, 16) || overlaps(ray, 32) ||
+        overlaps(X86_MEM32(mesh), uint32_t(X86_MEM8(mesh + 13)) * X86_MEM8(mesh + 14) + 4) ||
+        overlaps(X86_MEM32(mesh + 4), 256 * 6)) {
+        __imp__sub_000D19B0(ctx, base);
+        return;
+    }
+    const uint32_t stride = X86_MEM8(mesh + 13);
+    const uint32_t first = X86_MEM32(mesh), end = first + stride * X86_MEM8(mesh + 14);
+    uint8_t* const fp = base + s;
+    Push(ctx, base, ctx.ebp);
+    ctx.ebp = ctx.esp;
+    ctx.esp = s + 12;
+    Push(ctx, base, ctx.ebx);
+    Push(ctx, base, ctx.esi);
+    Push(ctx, base, ctx.edi);
+    ctx.esi = mesh;
+    ctx.edi = end;
+    ctx.ecx = 0;
+    St32(fp + 0x0C, 0);
+    St32(fp + 0x10, 0);
+    St32(fp + 0x18, end);
+    St32(fp + 0x1C, stride);
+    MeshVertices vertices(base, mesh);
+    uint32_t query = ray;
+    bool second = false;
+    bool stopped = false;
+    for (uint32_t record = first; record < ctx.edi;) {
+        const bool hit = MeshTriangle<MeshQuery::Callback>(ctx, base, s, vertices, record, query, second);
+        if (hit) {
+            ctx.ebx = record;
+            St32(fp + 0x0C, second);
+            if (!ReportMeshHit(ctx, base, s)) {
+                stopped = true;
+                break;
+            }
+            // The callback may have changed the mesh, ray or fourth index.
+            // The end and the record stride stay in the guest frame.
+            St32(fp + 0x10, 1);
+            record = ctx.ebx;
+            ctx.esi = X86_MEM32(ctx.ebp + 12);
+            ctx.edi = Ld32(fp + 0x18);
+            second = Ld32(fp + 0x0C) != 0;
+        }
+        second = !second && X86_MEM8(record + 3) != 255;
+        if (!second) record += Ld32(fp + 0x1C);
+        if (hit && record < ctx.edi) {
+            query = X86_MEM32(ctx.ebp + 8);
+            vertices = MeshVertices(base, ctx.esi);
+        }
+    }
+    if (!stopped) St32(fp + 0x0C, second);
+    ctx.eax = stopped ? 0 : Ld32(fp + 0x10);
+    ctx.edi = Pop(ctx, base);
+    ctx.esi = Pop(ctx, base);
+    ctx.ebx = Pop(ctx, base);
+    ctx.esp = ctx.ebp;
+    ctx.ebp = Pop(ctx, base);
+    ctx.esp += 4;
+}
+
+// sub_000D1D10 keeps only the nearest hit.
 static __attribute__((flatten)) void MeshRay(X86Context& __restrict ctx, uint8_t* base) {
     const uint32_t e = ctx.esp, s = ((e - 4) & ~15u) - 0xE0;
     const uint32_t mesh = ctx.eax, ray = X86_MEM32(e + 4), result = X86_MEM32(e + 8);
@@ -537,53 +730,10 @@ static __attribute__((flatten)) void MeshRay(X86Context& __restrict ctx, uint8_t
     X86_MEM32(s + 0x14) = 0;
     StF(base + s + 0x18, ctx.xmm[0].f[0]);
     if (ctx.esi < ctx.eax) {
+        const MeshVertices vertices(base, mesh);
         do {
-            // Only the last decode leaves live scratch and registers. Its scale,
-            // mesh offset and fourth lane are shared by all three corners.
             const bool second = X86_MEM32(s + 0x14) != 0;
-            ctx.ecx = ctx.edi;
-            ctx.edx = X86_MEM8(ctx.esi + (second ? 3 : 2));
-            ctx.eax = s + (second ? 0xB0 : 0xC0);
-            Push(ctx, base, 0xD1DC1);
-            DecodePosition(ctx, base);
-            const f4 last = GetXmm(ctx.xmm[3]);
-            if (second) {
-                Store4(base, s + 0x50, Load4(base, s + 0x70));
-            } else {
-                const uint32_t vertices = X86_MEM32(mesh + 4);
-                f4 offset = GetXmm(ctx.xmm[1]);
-                offset[3] = 0;
-                auto corner = [&](uint32_t index) {
-                    const uint32_t v = vertices + index * 6;
-                    const f4 q = {float(X86_MEM16(v)), float(X86_MEM16(v + 2)), float(X86_MEM16(v + 4)), 0};
-                    f4 pos = ExpandPosition(q, ctx.xmm[2].f[0], ctx.xmm[0].f[0], offset);
-                    pos[3] = last[3];
-                    return pos;
-                };
-                const f4 a = corner(X86_MEM8(ctx.esi));
-                const f4 b = corner(X86_MEM8(ctx.esi + 1));
-                Store4(base, s + 0x40, a);
-                Store4(base, s + 0x50, a);
-                Store4(base, s + 0xD0, b);
-                Store4(base, s + 0x60, b);
-            }
-            PutXmm(ctx.xmm[0], last);
-            ctx.ecx = s + 0x20;
-            Push(ctx, base, ctx.ecx);
-            ctx.edx = s + 0x38;
-            Push(ctx, base, ctx.edx);
-            ctx.eax = s + 0x30;
-            Push(ctx, base, ctx.eax);
-            ctx.eax = X86_MEM32(ctx.ebp + 8);
-            ctx.ecx = s + 0x70;
-            Push(ctx, base, ctx.ecx);
-            ctx.edx = s + 0x60;
-            ctx.ecx = s + 0x50;
-            Store4(base, s + 0x70, GetXmm(ctx.xmm[0]));
-            Push(ctx, base, 0xD1DF0);
-            RayTriangle(ctx, base);
-            ctx.esp += 16;
-            if (ctx.eax & 0xff) {
+            if (MeshTriangle<MeshQuery::Nearest>(ctx, base, s, vertices, ctx.esi, ray, second)) {
                 PutXmm(ctx.xmm[0], Scalar(F32(base, s + 0x30)));
                 PutXmm(ctx.xmm[1], Scalar(F32(base, s + 0x18)));
                 if (ctx.xmm[1].f[0] > ctx.xmm[0].f[0]) {
@@ -683,6 +833,7 @@ static __attribute__((flatten)) void MeshRay(X86Context& __restrict ctx, uint8_t
 }
 
 } // namespace
+X86_FUNC(sub_000D19B0) { MeshHits(ctx, base); }
 X86_FUNC(sub_000D1D10) { MeshRay(ctx, base); }
 
 // Draw-list state flush. Leave queued changes and unusual stack aliases to the guest.
