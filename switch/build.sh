@@ -71,9 +71,9 @@ printf '%s\0' "${generated[@]}" | xargs -0 -P "$JOBS" -n 1 sh -c '
     $CLANG -I"$RT" -I"$GEN" -c "$1" -o "$o.tmp" && mv "$o.tmp" "$o"' sh
 
 # host code: the headless build's sources with this renderer for the null one
-SRC="$(ls "$RT"/*/*.cpp | grep -Ev '/runtime/app/|/core/input.cpp|/gpu/(backend_common|d3d11|d3d12|render_thread|spirv|texturedumper|vulkan|vulkan_api).cpp|/audio/xaudio2.cpp|/xdk/(d3d8|dsound).cpp')
+SRC="$(ls "$RT"/*/*.cpp | grep -Ev '/runtime/app/|/core/input.cpp|/gpu/(backend_common|d3d11|d3d12|render_thread|shader_builds|spirv|texturedumper|vulkan|vulkan_api).cpp|/audio/xaudio2.cpp|/xdk/d3d8.cpp')
      $RT/app/game_files.cpp
-     $(ls "$REPO"/src/*/*.cpp | grep -Ev '/src/(app/game_code|audio/xaudio2|d3d/(backend_common|d3d11|d3d12|vulkan)|common/(monitor|cursor|mouse_keyboard|gyro|focus_pause|menu|game_files)).cpp' |
+     $(ls "$REPO"/src/*/*.cpp | grep -Ev '/src/(app/game_code|d3d/(backend_common|d3d11|d3d12|fsr|motion|vulkan)|common/(monitor|cursor|mouse_keyboard|gyro|focus_pause|menu|game_files)).cpp' |
        { [ "$RTHREAD" = 1 ] && cat || grep -v /src/d3d/render_thread.cpp; })
      $H/app_headless.cpp $H/reference_renderer.cpp
      $(ls "$SW"/*.cpp) $(ls "$DK"/*.cpp)"

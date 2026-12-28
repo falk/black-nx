@@ -19,7 +19,7 @@
 #include <toml++/toml.hpp>
 
 #include "app/app.h"
-#include "audio/output.h"
+#include "audio/audio.h"
 #include "common/menu.h"
 #include "common/monitor.h"
 #include "common/mouse_keyboard.h"
@@ -303,6 +303,8 @@ const app::GameInfo app::kGame = {
                 {"walk_speed", nullptr, &game::Opt().walk_speed},
                 {"fov", nullptr, &game::Opt().fov},
                 {"msaa", nullptr, &game::Opt().msaa},
+                {"taa", &game::Opt().taa, nullptr},
+                {"fsr", &game::Opt().fsr, nullptr},
                 {"smaa", &game::Opt().smaa, nullptr},
                 {"pause_on_focus_loss", &game::Opt().pause_on_focus_loss, nullptr},
                 {"draw_distance", nullptr, &game::Opt().draw_distance},

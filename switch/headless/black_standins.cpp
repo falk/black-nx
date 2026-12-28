@@ -6,7 +6,7 @@
 #include <cstdlib>
 #include <thread>
 
-#include "audio/output.h"
+#include "audio/audio.h"
 #include "common/menu.h"
 #include "common/monitor.h"
 #include "common/mouse_keyboard.h"
@@ -31,7 +31,7 @@ void DrawUi(double) {}
 // the frame is late. Headless there is no display, so the game thread waits here on the vertical blank count
 // (D3D_Device + VBlankCount, kept by the vertical blank thread) as it would in Swap, and threads below its priority
 // run meanwhile. The playable renderer uses swapchain pacing.
-void Pace() {
+void Pace(uint32_t) {
 #ifdef BLACK_DEKO3D
     return; // the swapchain controls presentation cadence
 #else

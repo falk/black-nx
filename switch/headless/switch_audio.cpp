@@ -1,4 +1,4 @@
-// Black's mixer (src/sound, kChannels wide at kRate) out through Horizon's audio renderer, as the CoD4 port drives it
+// The SDK's mixer (xdk/dsound.cpp, kChannels wide at kRate) out through Horizon's audio renderer, as the CoD4 port drives it
 // (audrv over audren, 48 kHz stereo final mix, an update thread woken by every renderer frame).
 //
 // One stereo Int16 voice is fed from a ring of wave buffers of kFrames each. The update thread, on core 0 away from the
@@ -18,7 +18,7 @@
 #include <malloc.h>
 #include <vector>
 
-#include "audio/output.h"
+#include "audio/audio.h"
 #include "common/perf_stats.h"
 #include "core/log.h"
 
@@ -29,6 +29,8 @@ namespace {
 constexpr uint32_t kFrames = kRate / 200;  // 5 ms, one renderer frame
 constexpr int kBuffers = 8;
 constexpr int kQueued = 6;
+// channel order of the frames the mixer renders (audio.h)
+enum Speaker : uint32_t { FrontLeft, FrontRight, Centre, Sub, BackLeft, BackRight };
 constexpr float kCentreFold = 0.707f;
 constexpr float kBackFold = 0.707f;
 

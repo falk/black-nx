@@ -52,6 +52,9 @@ int main() {
         (wholeRamp ? baseline_gamma : generated_gamma)(ctx, base);
         fallbacks = 0;
         (wholeRamp ? __imp__sub_001762B0 : sub_000A3580)(native, b.data());
+        // The generated helpers pass flags between themselves in the context. Neither entry returns any, so what is
+        // left there is not a result.
+        native.cf = ctx.cf; native.zf = ctx.zf; native.sf = ctx.sf; native.of = ctx.of; native.pf = ctx.pf;
         bool same = !std::memcmp(&ctx, &native, sizeof ctx);
         for (auto [addr, n] : ranges) same &= !std::memcmp(base + addr, b.data() + addr, n);
         if (!same || fallbacks != expected) {

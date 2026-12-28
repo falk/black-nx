@@ -29,6 +29,7 @@
 #include "common/options.h"
 #include "core/diag.h"
 #include "d3d/gpu_frame.h"
+#include "d3d/motion.h"
 #include "d3d/occlusion.h"
 #include "d3d/resource_refs.h"
 #include "d3d/vsc_dirty.h"
@@ -380,6 +381,25 @@ void Occlusion(const float* m, bool gtao) {
                                                Channel(colour, 16), Channel(colour, 8), Channel(colour, 0), 0};
     const uint8_t* rects = reinterpret_cast<const uint8_t*>(p);
     g_backend->Clear(g_state, gpu::kOcclusionRects, rects, gpu::kClearOcclusion, 0, 0, 0);
+}
+
+void SceneBegin() {
+    std::lock_guard lock(g_lock);
+    if (g_backend) g_backend->Clear(g_state, 0, nullptr, gpu::kClearSceneBegin, 0, 0, 0);
+}
+
+void SceneCamera(const float* view, const float* proj) {
+    std::lock_guard lock(g_lock);
+    gpu::MotionCamera c;
+    std::copy_n(view, 16, c.view);
+    std::copy_n(proj, 16, c.proj);
+    const uint8_t* rects = reinterpret_cast<const uint8_t*>(&c);
+    if (g_backend) g_backend->Clear(g_state, gpu::kCameraRects, rects, gpu::kClearSceneCamera, 0, 0, 0);
+}
+
+void SceneEnd() {
+    std::lock_guard lock(g_lock);
+    if (g_backend) g_backend->Clear(g_state, 0, nullptr, gpu::kClearSceneEnd, 0, 0, 0);
 }
 
 }  // namespace d3d
@@ -1143,7 +1163,11 @@ HLE_STDCALL(D3DDevice_DeletePixelShader, 1) {
 HLE_STDCALL(D3DDevice_SetPixelShader, 1) {
     std::lock_guard lock(g_lock);
     g_state.ps = nullptr;
-    if (!a[0]) return 0;
+    if (!a[0]) {
+        g_state.simple[gpu::kMPsCombinerCount >> 2] = 0;  // back to the fixed function stages
+        g_state_changes |= kSimpleChanged;
+        return 0;
+    }
     auto it = g_ps.find(a[0]);
     if (it != g_ps.end()) {
         g_state.ps = it->second;

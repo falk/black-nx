@@ -91,7 +91,7 @@ struct Batch {
 
 // the plain data in State, around its shader pointers and the resource headers (sent as copies); of the transforms only
 // view, projection, texture and world are drawn with, of the simple render states only those src/d3d/d3d12.cpp and
-// MakePixelKey read: alpha test to depth offset, the combiner constants and the final combiner constants
+// MakePixelKey read: alpha test to depth offset and the pixel shader's combiner registers around it
 struct Range {
     size_t off;
     size_t len;
@@ -110,9 +110,17 @@ size_t SimpleBytes(uint32_t first, uint32_t last) { return size_t(last - first) 
 // Keep the wire order explicit so a draw can dispatch the two dirty masks
 // directly, without classifying every range by its offset at runtime.
 void VisitStateRanges(const State& s, bool fixed, auto send, auto masked) {
+#ifdef __SWITCH__
+    // the pixel shader key reads the shader's definition here, not the combiner registers
     send({At(s, &s.simple[kMAlphaTestEnable >> 2]), SimpleBytes(kMAlphaTestEnable, kMDepthOffset), d3d::kSimpleChanged});
     send({At(s, &s.simple[kMPsConstant0 >> 2]), SimpleBytes(kMPsConstant0, kMPsAlphaOutputs - 4), d3d::kSimpleChanged});
     send({At(s, &s.simple[kMPsFinalConstant0 >> 2]), SimpleBytes(kMPsFinalConstant0, kMPsFinalConstant1), d3d::kSimpleChanged});
+#else
+    send({At(s, &s.simple[kMPsAlphaInputs >> 2]), SimpleBytes(kMPsAlphaInputs, kMDepthOffset), d3d::kSimpleChanged});
+    send({At(s, &s.simple[kMPsConstant0 >> 2]), SimpleBytes(kMPsConstant0, kMPsRgbInputs + 7 * 4), d3d::kSimpleChanged});
+    send({At(s, &s.simple[kMPsCompareMode >> 2]), SimpleBytes(kMPsCompareMode, kMPsCompareMode), d3d::kSimpleChanged});
+    send({At(s, &s.simple[kMPsFinalConstant0 >> 2]), SimpleBytes(kMPsFinalConstant0, kMPsInputTexture), d3d::kSimpleChanged});
+#endif
     masked({At(s, &s.rs), At(s, &s.textures) - At(s, &s.rs)}, d3d::g_rs_dirty);
     send({At(s, &s.index_buffer), At(s, &s.vs) - At(s, &s.index_buffer)});
     masked({At(s, &s.vsc), sizeof(s.vsc)}, d3d::g_vsc_dirty);

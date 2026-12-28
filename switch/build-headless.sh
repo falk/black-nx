@@ -56,9 +56,9 @@ ls "$GEN"/x86_recomp.*.cpp "$GEN"/x86_func_mapping.cpp | xargs -P "$JOBS" -I{} s
 
 # host code: the SDK runtime but its Windows parts and those Black replaces, Black's portable sources, the harness's
 # headless stand ins, this folder
-SRC="$(ls "$RT"/*/*.cpp | grep -Ev '/runtime/app/|/core/input.cpp|/gpu/(backend_common|d3d11|d3d12|render_thread|spirv|texturedumper|vulkan|vulkan_api).cpp|/audio/xaudio2.cpp|/xdk/(d3d8|dsound).cpp')
+SRC="$(ls "$RT"/*/*.cpp | grep -Ev '/runtime/app/|/core/input.cpp|/gpu/(backend_common|d3d11|d3d12|render_thread|shader_builds|spirv|texturedumper|vulkan|vulkan_api).cpp|/audio/xaudio2.cpp|/xdk/d3d8.cpp')
      $RT/app/game_files.cpp
-     $(ls "$REPO"/src/*/*.cpp | grep -Ev '/src/(app/game_code|audio/xaudio2|d3d/(backend_common|d3d11|d3d12|vulkan|render_thread)|common/(monitor|cursor|mouse_keyboard|gyro|focus_pause|menu|game_files)).cpp')
+     $(ls "$REPO"/src/*/*.cpp | grep -Ev '/src/(app/game_code|d3d/(backend_common|d3d11|d3d12|fsr|motion|vulkan|render_thread)|common/(monitor|cursor|mouse_keyboard|gyro|focus_pause|menu|game_files)).cpp')
      $H/app_headless.cpp $H/null_backend.cpp $H/reference_renderer.cpp
      $(ls "$SW"/*.cpp)"
 objs=(); compile_jobs=()

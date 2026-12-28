@@ -23,7 +23,7 @@
 #include <imgui.h>
 
 #include "app/app.h"
-#include "audio/output.h"
+#include "audio/audio.h"
 #include "common/gyro.h"
 #include "common/menu.h"
 #include "common/monitor.h"
@@ -31,6 +31,7 @@
 #include "common/options.h"
 #include "common/translations.h"
 #include "d3d/backend_common.h"
+#include "d3d/fsr.h"
 #include "gpu/backend.h"
 
 namespace app {
@@ -68,7 +69,10 @@ const char* const kAnisoNames[] = {"GAME DEFAULT", "2x", "4x", "8x", "16x"};
 constexpr uint32_t kDistances[] = {1, 2, 4, 8, 12, 16};
 const char* const kDistanceNames[] = {"GAME DEFAULT", "2x", "4x", "8x", "12x", "16x"};
 constexpr uint32_t kMsaaValues[] = {0, 2, 4, 8};
-const char* const kMsaaNames[] = {"OFF", "2x", "4x", "8x"};
+// MSAA's sample counts, then TAA and FSR3
+const char* const kAntiAliasingNames[] = {"OFF", "2x MSAA", "4x MSAA", "8x MSAA", "TAA", "FSR3"};
+// render resolutions with FSR: fives and its modes' percentages, named
+constexpr uint32_t kFsrPercents[] = {33, 35, 40, 45, 50, 55, 59, 60, 65, 67, 70, 75, 80, 85, 90, 95, 100};
 constexpr uint32_t kAoValues[] = {0, 1, 2};
 const char* const kAoNames[] = {"OFF", "SSAO", "GTAO"};
 constexpr uint32_t kFmvScales[] = {0, 1};
@@ -265,7 +269,7 @@ constexpr Row kSettingsRows[] = {
     {Kind::Heading, -1, "GRAPHICS"},
     {Kind::Value, kRenderer, "RENDERER"},
     {Kind::Value, kAmbientOcclusion, "AMBIENT OCCLUSION"},
-    {Kind::Value, kMsaa, "MSAA"},
+    {Kind::Value, kMsaa, "ANTI ALIASING"},
     {Kind::Value, kSmaa, "SMAA"},
     {Kind::Value, kAniso, "ANISOTROPIC FILTERING"},
     {Kind::Value, kDrawDistance, "DRAW DISTANCE"},
@@ -429,6 +433,15 @@ void StepMonitor(int step, Settings& s, char (&text)[64]) {
     std::snprintf(text, sizeof(text), format, d.number, d.desktop.width, d.desktop.height);
 }
 
+// with FSR: kFsrPercents, a mode's percentage named
+void StepFsrResolution(Settings& s, int step, char (&text)[64]) {
+    uint32_t percent = kFsrPercents[StepTable(kFsrPercents, s.render_percent, step)];
+    std::snprintf(text, sizeof(text), "%u%%", percent);
+    for (const fsr::ModePoint& m : fsr::kModes) {
+        if (m.percent == percent) std::snprintf(text, sizeof(text), "%u%% %s", percent, m.name);
+    }
+}
+
 // the display rows that are no ON / OFF, stepped first; false for another row
 bool StepDisplayRow(int id, int step, Settings& s, char (&text)[64]) {
     game::Options& o = game::Opt();
@@ -449,6 +462,10 @@ bool StepDisplayRow(int id, int step, Settings& s, char (&text)[64]) {
             return true;
         }
         case kRenderResolution: {
+            if (o.fsr) {
+                StepFsrResolution(s, step, text);
+                return true;
+            }
             // 20% to 200% in steps of 5
             if (step) s.render_percent = uint32_t(StepRange(int(s.render_percent), 20, 200, 5, step));
             Mode out = Output();
@@ -517,9 +534,22 @@ bool StepGraphicsRow(int id, int step, Settings& s, char (&text)[64]) {
         case kRenderer:
             StepRenderer(step, s, text);
             return true;
-        case kMsaa:
-            std::snprintf(text, sizeof(text), "%s", kMsaaNames[StepTable(kMsaaValues, o.msaa, step)]);
+        case kMsaa: {
+            constexpr int kTaa = int(std::size(kMsaaValues));
+            constexpr int kFsr = kTaa + 1;
+            int i = NearestIndex(kMsaaValues, kTaa, o.msaa);
+            if (o.taa) i = kTaa;
+            if (o.fsr) i = kFsr;
+            if (step) {
+                i = StepIndex(i, step, kFsr + 1);
+                o.taa = i == kTaa;
+                o.fsr = i == kFsr;
+                o.msaa = i < kTaa ? kMsaaValues[i] : 0;
+            }
+            const char* note = i == kFsr ? fsr::StatusNote(fsr::UpscalingStatus()) : "";
+            std::snprintf(text, sizeof(text), "%s%s", kAntiAliasingNames[i], note);
             return true;
+        }
         case kAniso:
             std::snprintf(text, sizeof(text), "%s", kAnisoNames[StepTable(kAnisoValues, s.aniso, step)]);
             return true;

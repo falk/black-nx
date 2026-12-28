@@ -292,14 +292,6 @@ at = 0x20F0DE
 call = "SkipVideo"
 
 [[hook]]
-at = 0x124351
-call = "MenuTick"
-
-[[hook]]
-at = 0x1BB2BA
-call = "ZoomStep"
-
-[[hook]]
 at = 0x1BB2D6
 call = "FieldOfView"
 
@@ -324,113 +316,9 @@ at = 0x1E285F
 call = "TracerStart"
 
 [[hook]]
-at = 0x1E5FB7
-call = "RecoilDecay"
-
-[[hook]]
-at = 0x1E6392
-call = "SwayBegin"
-
-[[hook]]
-at = 0x1E644A
-call = "SwayEnd"
-
-[[hook]]
-at = 0x1F11CD
-call = "PhysicsTime"
-
-[[hook]]
-at = 0x77D9B
-call = "BodyDamping"
-
-[[hook]]
-at = 0x77DFF
-call = "BodyTopSpeed"
-
-[[hook]]
-at = 0x77E74
-call = "BodyTopSpeed"
-
-[[hook]]
-at = 0x77EE9
-call = "BodyRestTick"
-on_false = 0x77EEF
-
-[[hook]]
-at = 0x7941E
-call = "JointTurnCap"
-
-[[hook]]
-at = 0x79429
-call = "JointTurnCap"
-
-[[hook]]
-at = 0x79464
-call = "JointTurnCapNext"
-
-[[hook]]
-at = 0x7946F
-call = "JointTurnCapNext"
-
-[[hook]]
-at = 0xA18A5
-call = "ContactReach"
-
-[[hook]]
-at = 0xE054A
-call = "RagdollLookAhead"
-
-[[hook]]
-at = 0xE056D
-call = "RagdollLookAhead"
-
-[[hook]]
-at = 0x78B0F
-call = "JointAnchorGap"
-
-[[hook]]
-at = 0x79327
-call = "JointTurnBack"
-
-[[hook]]
-at = 0x14B4F5
-call = "SoundCountdownTick"
-on_false = 0x14B559
-
-[[hook]]
-at = 0x169160
-call = "ShardTick"
-on_false = 0x169167
-
-[[hook]]
-at = 0x1691CF
-call = "ShardTick"
-on_false = 0x1691D0
-
-[[hook]]
-at = 0x169368
-call = "ShardSpinGain"
-
-[[hook]]
-at = 0x1693A2
-call = "ShardTurn"
-
-[[hook]]
-at = 0x1693ED
-call = "ShardStep"
-
-[[hook]]
-at = 0x1693FB
-call = "ShardStep"
-
-[[hook]]
 at = 0x17B239
 call = "ReloadBlur"
 on_false = 0x17B3AA
-
-[[hook]]
-at = 0x17B31C
-call = "ReloadBlurHold"
 
 [[hook]]
 at = 0x1C5655
@@ -512,6 +400,272 @@ call = "GroundCoverFull"
 at = 0x1EE5EA
 call = "DrawListRoom"
 
+# src/game/fpsfixes.cpp
+[[hook]]
+at = 0x124351
+call = "MenuTick"
+
+[[hook]]
+at = 0x1BB2BA
+call = "ZoomStep"
+
+[[hook]]
+at = 0x1E5FB7
+call = "RecoilDecay"
+
+[[hook]]
+at = 0x1E6392
+call = "SwayBegin"
+
+[[hook]]
+at = 0x1E644A
+call = "SwayEnd"
+
+[[hook]]
+at = 0x1F11CD
+call = "PhysicsTime"
+
+[[hook]]
+at = 0x77D9B
+call = "BodyDamping"
+
+[[hook]]
+at = 0x77DFF
+call = "BodyTopSpeed"
+
+[[hook]]
+at = 0x77E74
+call = "BodyTopSpeed"
+
+[[hook]]
+at = 0x77EE9
+call = "GameTick"
+on_false = 0x77EEF
+
+[[hook]]
+at = 0x7941E
+call = "JointTurnCap"
+
+[[hook]]
+at = 0x79429
+call = "JointTurnCap"
+
+[[hook]]
+at = 0x79464
+call = "JointTurnCapNext"
+
+[[hook]]
+at = 0x7946F
+call = "JointTurnCapNext"
+
+[[hook]]
+at = 0xA18A5
+call = "ContactReach"
+
+[[hook]]
+at = 0xE054A
+call = "LookAhead"
+
+[[hook]]
+at = 0xE056D
+call = "LookAhead"
+
+[[hook]]
+at = 0x78B0F
+call = "JointAnchorGap"
+
+[[hook]]
+at = 0x79327
+call = "JointTurnBack"
+
+[[hook]]
+at = 0x169160
+call = "ShardTick"
+on_false = 0x169167
+
+[[hook]]
+at = 0x1691CF
+call = "ShardTick"
+on_false = 0x1691D0
+
+[[hook]]
+at = 0x169368
+call = "ShardSpinGain"
+
+[[hook]]
+at = 0x1693A2
+call = "ShardTurn"
+
+[[hook]]
+at = 0x1693ED
+call = "ShardStep"
+
+[[hook]]
+at = 0x1693FB
+call = "ShardStep"
+
+[[hook]]
+at = 0x17B31C
+call = "ReloadBlurHold"
+
+[[hook]]
+at = 0x1CC672
+call = "MoveEase"
+
+[[hook]]
+at = 0x19110A
+call = "EnemyAimBlend"
+
+[[hook]]
+at = 0x1F0B2C
+call = "CharacterTopSpeed"
+
+[[hook]]
+at = 0x1F0CF7
+call = "CharacterTopSpeed"
+
+[[hook]]
+at = 0x1CC7E5
+call = "PushFade"
+
+[[hook]]
+at = 0x20F0DE
+call = "FilmTime"
+
+[[hook]]
+at = 0x1C82DC
+call = "BlastDelay"
+
+[[hook]]
+at = 0x1CE7AC
+call = "GameTick"
+on_false = 0x1CE7B1
+
+[[hook]]
+at = 0x1ECDD7
+call = "GameTick"
+on_false = 0x1ECDDE
+
+[[hook]]
+at = 0x16EAE6
+call = "MaterialPhase"
+
+[[hook]]
+at = 0x16E7E4
+call = "MaterialPhaseStep"
+
+[[hook]]
+at = 0x1C699B
+call = "DeathCameraBlend"
+
+[[hook]]
+at = 0x1C6BAD
+call = "DeathCameraBlend"
+
+[[hook]]
+at = 0x1CB055
+call = "ObjectPull"
+
+[[hook]]
+at = 0x1ED1E0
+call = "GameTick"
+on_false = "ret"
+
+[[hook]]
+at = 0x159B0A
+call = "TracerTick"
+on_false = 0x159CBD
+
+[[hook]]
+at = 0x1E492F
+call = "DebrisTurn"
+
+[[hook]]
+at = 0x1E4969
+call = "DebrisTurn"
+
+[[hook]]
+at = 0x1E498F
+call = "DebrisTurn"
+
+[[hook]]
+at = 0x1E49F5
+call = "DebrisTurnFade"
+
+[[hook]]
+at = 0x1D75AC
+call = "GameTick"
+on_false = 0x1D76DE
+
+[[hook]]
+at = 0x1961CA
+call = "EnemyMoveBlend"
+
+[[hook]]
+at = 0x1B2EF0
+call = "GameTick"
+on_false = "ret"
+
+[[hook]]
+at = 0x1B3502
+call = "GameTick"
+on_false = 0x1B35AE
+
+[[hook]]
+at = 0x12BEA6
+call = "CountPulse"
+
+[[hook]]
+at = 0x12BF34
+call = "CountPulse"
+
+[[hook]]
+at = 0x12D674
+call = "HudRoundTurn"
+
+[[hook]]
+at = 0x12D6EB
+call = "HudRoundMove"
+
+[[hook]]
+at = 0x1288C1
+call = "StatWait"
+
+[[hook]]
+at = 0x1C6565
+call = "DeathCameraBlend"
+
+[[hook]]
+at = 0x1998EA
+call = "LookAhead"
+
+[[hook]]
+at = 0x19DFA7
+call = "LookAhead"
+
+[[hook]]
+at = 0x1AA363
+call = "LookAhead"
+
+[[hook]]
+at = 0x1B34E1
+call = "GameTick"
+on_false = 0x1B34F7
+
+[[hook]]
+at = 0x2013AF
+call = "CameraBlend"
+
+[[hook]]
+at = 0x20154C
+call = "SecondShake"
+on_true = 0x201568
+on_false = 0x20195F
+
+[[hook]]
+at = 0x134C71
+call = "HudRoundWait"
+
 # src/game/fps_counter.cpp
 [[hook]]
 at = 0x20F8BF
@@ -580,6 +734,19 @@ on_false = 0x213A0
 at = 0x1EE9A5
 call = "AmbientOcclusion"
 
+# src/game/motion_vectors.cpp
+[[hook]]
+at = 0x1EE90A
+call = "SceneBegin"
+
+[[hook]]
+at = 0x1EE9A5
+call = "SceneCamera"
+
+[[hook]]
+at = 0x1EEAFB
+call = "SceneEnd"
+
 # src/game/language.cpp
 [[hook]]
 at = 0x1F8120
@@ -595,11 +762,6 @@ after = true
 [[hook]]
 at = 0x1BD69F
 call = "StickLook"
-
-# src/game/hooks.cpp, the 0.8 step of the move speed
-[[hook]]
-at = 0x1CC672
-call = "MoveEase"
 
 # src/game/menu_animations.cpp, before the Flash player's tick
 [[hook]]

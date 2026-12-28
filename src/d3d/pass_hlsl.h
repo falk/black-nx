@@ -306,4 +306,125 @@ float4 occlusion_apply(float4 pos : SV_Position) : SV_Target {
 }
 )";
 
+// AMD CAS around ffx_a.h and ffx_cas.h: TAA's or FSR's frame sharpened into the scene's target, a pixel each, alpha
+// from t1 alpha_shift.xy over
+inline constexpr char kCasDefines[] = "#define A_GPU 1\n#define A_HLSL 1\n";
+inline constexpr char kCasLoad[] = R"(
+cbuffer P : register(b1) { uint4 const1; float4 alpha_shift; };
+Texture2D img : register(t0);
+Texture2D scene : register(t1);
+SamplerState ls : register(s0);
+AF3 CasLoad(ASU2 p) { return img.Load(int3(p, 0)).rgb; }
+void CasInput(inout AF1 r, inout AF1 g, inout AF1 b) {}
+)";
+inline constexpr char kCasPass[] = R"(
+struct O { float4 p : SV_Position; };
+O vs(uint id : SV_VertexID) {
+    O o;
+    float2 t = float2((id << 1) & 2, id & 2);
+    o.p = float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
+    return o;
+}
+float4 cas(O i) : SV_Target {
+    AF3 c;
+    // sharpening only reads no scaling constants
+    CasFilter(c.r, c.g, c.b, AU2(i.p.xy), AU4(0, 0, 0, 0), const1, true);
+    float2 size;
+    img.GetDimensions(size.x, size.y);
+    return float4(c, scene.SampleLevel(ls, i.p.xy / size + alpha_shift.xy, 0).a);
+}
+)";
+// CasSetup (ffx_cas.h) without scaling at sharpness 0, AMD's default with the least ringing: the cbuffer's const1
+// takes the peak's bits; then the alpha shift
+inline void CasConstants(float alpha_x, float alpha_y, float p[8]) {
+    const float c[8] = {-1.0f / 8, 0, 8, 0, alpha_x, alpha_y, 0, 0};
+    for (int i = 0; i < 8; i++) p[i] = c[i];
+}
+
+// TAA: the jittered scene against its history where the pixel was last frame, the history held inside the scene's
+// neighbourhood. Draws without a match leave kNoMotion, where the depth and the cameras give the place
+inline constexpr const char* kTaaHlsl = R"(
+cbuffer P : register(b1) { float4 opt; float4 proj; float4 zp; row_major float4x4 back; };
+Texture2D scene : register(t0);
+Texture2D history : register(t1);
+Texture2D<float2> motion : register(t2);
+Texture2D<float> depth : register(t3);
+SamplerState ls : register(s0);
+float4 vs(uint id : SV_VertexID) : SV_Position {
+    float2 t = float2((id << 1) & 2, id & 2);
+    return float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+float3 ycocg(float3 c) {
+    return float3(dot(c, float3(0.25, 0.5, 0.25)), dot(c, float3(0.5, 0, -0.5)), dot(c, float3(-0.25, 0.5, -0.25)));
+}
+float3 rgb(float3 c) {
+    return float3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z);
+}
+// Catmull Rom from nine bilinear taps, so the history stays sharp as it moves
+float3 history_at(float2 uv, float2 size) {
+    float2 p = uv * size - 0.5;
+    float2 f = frac(p);
+    float2 c = (floor(p) + 0.5) / size;
+    float2 w0 = f * (-0.5 + f * (1 - 0.5 * f));
+    float2 w1 = 1 + f * f * (-2.5 + 1.5 * f);
+    float2 w2 = f * (0.5 + f * (2 - 1.5 * f));
+    float2 w3 = f * f * (-0.5 + 0.5 * f);
+    float2 at[3] = {c - 1 / size, c + w2 / (w1 + w2) / size, c + 2 / size};
+    float2 w[3] = {w0, w1 + w2, w3};
+    float3 r = 0;
+    for (int y = 0; y < 3; y++) {
+        for (int x = 0; x < 3; x++) r += history.SampleLevel(ls, float2(at[x].x, at[y].y), 0).rgb * w[x].x * w[y].y;
+    }
+    return max(r, 0);
+}
+// view space from the depth, z = zp.x / (depth - zp.y), then last frame's clip space
+float2 reprojected(int2 px, float2 uv) {
+    float z = zp.x / (depth.Load(int3(px, 0)) - zp.y);
+    float2 ndc = uv * float2(2, -2) + float2(-1, 1);
+    float4 c = mul(float4((ndc - proj.zw) * proj.xy * z, z, 1), back);
+    if (c.w <= 0) return 2;
+    return c.xy / c.w * float2(0.5, -0.5) + 0.5 - uv;
+}
+// the motion every pixel has, for FSR: the drawn one, else the depth's reprojection
+float2 complete(float4 pos : SV_Position) : SV_Target {
+    int2 px = int2(pos.xy);
+    float2 size;
+    motion.GetDimensions(size.x, size.y);
+    float2 mv = motion.Load(int3(px, 0));
+    return mv.x >= 16384 ? reprojected(px, pos.xy / size) : mv;
+}
+// opt.xy the jitter in uv, opt.z 1 when the history holds nothing
+float4 taa(float4 pos : SV_Position) : SV_Target {
+    int2 px = int2(pos.xy);
+    float2 size;
+    scene.GetDimensions(size.x, size.y);
+    float2 uv = pos.xy / size;
+    float alpha = scene.SampleLevel(ls, uv + opt.xy, 0).a;
+    float3 c = ycocg(scene.Load(int3(px, 0)).rgb);
+    float3 sum = 0;
+    float3 sq = 0;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            float3 n = ycocg(scene.Load(int3(clamp(px + int2(x, y), 0, int2(size) - 1), 0)).rgb);
+            sum += n;
+            sq += n * n;
+        }
+    }
+    float2 mv = motion.Load(int3(px, 0));
+    if (mv.x >= 16384) mv = reprojected(px, uv);
+    float2 last = uv + mv;
+    if (opt.z > 0 || any(abs(mv) >= 2) || any(last != saturate(last))) return float4(rgb(c), alpha);
+    float3 mean = sum / 9;
+    float3 spread = sqrt(max(sq / 9 - mean * mean, 0)) * 1.25 + 1e-5;
+    float3 h = ycocg(history_at(last, size));
+    float3 v = abs(h - mean) / spread;
+    float out_by = max(v.x, max(v.y, v.z));
+    if (out_by > 1) h = mean + (h - mean) / out_by;
+    // weighted by inverse luma so bright specks don't flicker
+    float wc = 0.1 / (1 + c.x);
+    float wh = 0.9 / (1 + h.x);
+    return float4(rgb((c * wc + h * wh) / (wc + wh)), alpha);
+}
+)";
+
 }  // namespace gpu
