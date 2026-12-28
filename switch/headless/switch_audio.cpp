@@ -5,7 +5,7 @@
 // guest's core, waits for each renderer frame (5 ms), and for every buffer the renderer has finished renders the next
 // kFrames from the mixer, folds the 5.1 mix to stereo as the XAudio2 output does (L = FL + 0.707 C + 0.707 BL, R likewise,
 // no sub; mono: the average of the two), clips and converts it, and queues it. kQueued buffers stay queued, about
-// 30 ms ahead. Paused (focus lost), the voice pauses and the mixer is not run.
+// 32 ms ahead. Paused (focus lost), the voice pauses and the mixer is not run.
 // With stats enabled, every 10 s the log has the mixer's time per buffer and the underruns (the queue found empty).
 #include <switch.h>
 
@@ -21,12 +21,15 @@
 #include "audio/audio.h"
 #include "common/perf_stats.h"
 #include "core/log.h"
+#include "xdk/dsp_image.h"
 
 namespace audio {
 
 namespace {
 
-constexpr uint32_t kFrames = kRate / 200;  // 5 ms, one renderer frame
+// 5.3 ms: the mixer renders whole steps of dsp::kFrame only, a renderer frame (240) is not one
+constexpr uint32_t kFrames = 256;
+static_assert(kFrames % dsp::kFrame == 0);
 constexpr int kBuffers = 8;
 constexpr int kQueued = 6;
 // channel order of the frames the mixer renders (audio.h)
@@ -101,7 +104,7 @@ void Report(Output& o) {
     if (armTicksToNs(now - o.report_at) < 10'000'000'000ull) return;
     double ms = o.rendered ? double(armTicksToNs(o.render_ticks)) / 1e6 / double(o.rendered) : 0.0;
     double share = double(armTicksToNs(o.render_ticks)) / double(armTicksToNs(now - o.report_at)) * 100.0;
-    LOGI("audio: %llu buffers of 5 ms, mixer %.3f ms each (max %.3f, %.1f%% of a core), %llu underruns, queue low %llu, "
+    LOGI("audio: %llu buffers of 5.3 ms, mixer %.3f ms each (max %.3f, %.1f%% of a core), %llu underruns, queue low %llu, "
          "%u voice drops",
          (unsigned long long)o.rendered, ms, double(armTicksToNs(o.render_max)) / 1e6, share,
          (unsigned long long)o.underruns, (unsigned long long)o.queued_min, audrvVoiceGetVoiceDropsCount(&o.drv, 0));
